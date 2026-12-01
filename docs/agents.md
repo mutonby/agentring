@@ -198,7 +198,9 @@ agentring call "Deploy needs your OK" --ai
 
 ### How a consultation goes
 
-`consult_agent(agent, task)` waits up to 20 s. If the agent answers in that time,
+`consult_agent(agent, task)` waits up to 20 s (`AGENTRING_ANSWER_WITHIN_S` in the
+environment or `~/.agentring/.env` changes it, e.g. `8` so a slow agent doesn't leave
+the line quiet for long). If the agent answers in that time,
 the voice AI gets the answer right away. If not, it hears that the agent is working
 on it, tells you, and the call carries on. When the answer arrives, the voice AI gets
 it as a note and tells you. If the call has already ended, the answer is sent to
