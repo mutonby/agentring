@@ -235,14 +235,14 @@ agent knows when to message and when to call (`agentring connect` does it for yo
 
 ### ChatGPT (and ChatGPT dots)
 
-ChatGPT connects to remote MCP servers as custom connectors, which sign in with OAuth
+ChatGPT connects to remote MCP servers as custom MCP servers, which sign in with OAuth
 instead of an API key. agentring cloud supports that
 ([cloud.md](cloud.md#oauth-chatgpt-claudeai-connectors)); agentring is not in ChatGPT's
-app directory, so you add it yourself:
+plugin directory, so you add it yourself:
 
 1. Create an agentring.io account and pair your phone from the dashboard.
-2. In ChatGPT: Settings → Apps & Connectors → turn on developer mode → create a
-   connector. URL `https://agentring.io/mcp`, authentication OAuth.
+2. In ChatGPT: Plugins (chatgpt.com/plugins) → Add → Add custom MCP server. Connection
+   URL `https://agentring.io/mcp`, authentication OAuth (menus as of 2026-12-05).
 3. ChatGPT opens agentring.io: sign in and allow the connection.
 4. In a chat, or in a dot that runs a recurring task, ask it to call or message you,
    e.g. "Every morning at 9, check the status page and call me if anything is down".
