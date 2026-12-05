@@ -166,12 +166,32 @@ def test_auth_failures(relay: str, start):
         assert r.headers["www-authenticate"].startswith('Bearer realm="agentring"')
         assert (f'error="{error}"' in r.headers["www-authenticate"]) == (error is not None)
         assert r.json()["error"]["code"] == -32001
+    r = httpx.post(f"{s.url}/mcp", content=ping, headers={"content-type": "application/json"})
+    assert r.headers["www-authenticate"] == 'Bearer realm="agentring"'  # no OAuth: unchanged
+    assert r.json()["error"]["message"] == "a relay API key is needed: Authorization: Bearer ak_..."
     # A session is tied to its key.
     c = Client(s.url)
     c.initialize()
     other = Client(s.url, key="ak_wrong_key")
     other.sid = c.sid
     assert other.post({"jsonrpc": "2.0", "id": 1, "method": "ping"}).status_code == 401
+
+
+META = "https://cloud.example/.well-known/oauth-protected-resource/mcp"
+
+
+def test_oauth_challenge_points_at_the_resource_metadata(relay: str, start):
+    s = start(relay_url=relay, oauth_resource_metadata=META)
+    ping = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    r = httpx.post(f"{s.url}/mcp", content=ping, headers={"content-type": "application/json"})
+    assert r.status_code == 401
+    assert r.headers["www-authenticate"] == f'Bearer realm="agentring", resource_metadata="{META}"'
+    assert "OAuth" in r.json()["error"]["message"] and r.json()["error"]["code"] == -32001
+    for bad in ("Bearer at_expired_or_unknown", "Bearer not-a-key"):
+        r = httpx.post(f"{s.url}/mcp", content=ping, headers={"content-type": "application/json", "authorization": bad})
+        assert r.status_code == 401
+        assert r.headers["www-authenticate"] == f'Bearer realm="agentring", resource_metadata="{META}", error="invalid_token"'
+    assert Client(s.url).request("ping")["result"] == {}  # API keys work as before
 
 
 def test_body_limit(relay: str, start):
@@ -338,9 +358,53 @@ def test_config_from_env(monkeypatch, tmp_path: Path):
     cfg = HttpConfig.from_env(port=1234, data_dir=tmp_path)
     assert (cfg.admin_url, cfg.port, cfg.max_calls, cfg.host) == ("http://relay:8080", 1234, 9, "127.0.0.1")
     assert cfg.allowed_origins == ("https://a.example", "https://b.example")
+    assert cfg.oauth_resource_metadata is None
+    monkeypatch.setenv("AGENTRING_OAUTH_RESOURCE_METADATA", META)
+    assert HttpConfig.from_env().oauth_resource_metadata == META
+    assert HttpConfig.from_env(oauth_resource_metadata="http://localhost:3000/.well-known/x").oauth_resource_metadata
+    for bad in ("http://cloud.example/.well-known/x", "/.well-known/x", 'https://a.example/"x', "https://a.example/ x",
+                "ftp://a.example/x", "https://a.example/x#frag"):
+        monkeypatch.setenv("AGENTRING_OAUTH_RESOURCE_METADATA", bad)
+        with pytest.raises(ConfigError, match="AGENTRING_OAUTH_RESOURCE_METADATA"):
+            HttpConfig.from_env()
+    monkeypatch.delenv("AGENTRING_OAUTH_RESOURCE_METADATA")
     monkeypatch.setenv("AGENTRING_MCP_PORT", "nope")
     with pytest.raises(ConfigError, match="AGENTRING_MCP_PORT"):
         HttpConfig.from_env()
+
+
+def test_agent_tokens_are_cached_no_longer_than_they_live():
+    hits: list[str] = []
+    expiry: dict[str, int | None] = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        key = json.loads(req.content)["api_key"]
+        hits.append(key)
+        out = {"tenant_id": TENANT, "base_url": "https://hub.example/t/" + TENANT}
+        if expiry.get(key) is not None:
+            out["expires_at"] = expiry[key]
+        return httpx.Response(200, json=out)
+
+    cfg = HttpConfig(admin_url="https://hub.example", admin_token=ADMIN_TOKEN, resolve_ttl_s=300)
+    now_ms = int(time.time() * 1000)
+    expiry.update({"ak_key": None, "at_long": now_ms + 60_000, "at_gone": now_ms - 1})
+
+    async def main() -> None:
+        r = KeyResolver(cfg, transport=httpx.MockTransport(handler))
+        try:
+            for key in ("ak_key", "at_long", "at_gone"):
+                for _ in range(2):
+                    t = await r.resolve(key)
+                    assert t.tenant_id == TENANT and t.expires_at == expiry[key]
+            exp_long = r._cache[mcp_http.key_hash("at_long")][1]
+            assert exp_long <= time.monotonic() + 60
+            assert r._cache[mcp_http.key_hash("ak_key")][1] > time.monotonic() + 250
+            assert mcp_http.key_hash("at_gone") not in r._cache
+        finally:
+            await r.aclose()
+
+    asyncio.run(main())
+    assert hits == ["ak_key", "at_long", "at_gone", "at_gone"]  # the expired token is asked about every time
 
 
 # ------------------------------------------------------------------ calls

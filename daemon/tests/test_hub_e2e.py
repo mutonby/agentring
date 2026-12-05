@@ -3,14 +3,18 @@ tenant keys through the hub's admin API, the daemon's RelayClient against a tena
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 import httpx
 
+from agentring.mcp_server import AgentringTools
 from agentring.relay_client import RelayClient, RelayError
 
 from .conftest import HUB_ADMIN_TOKEN
 from .test_e2e import simulate_phone_pairing
+from agentring import mcp_http
+
 from .test_mcp_http import Client, post_raw, start, until, wait_replies  # noqa: F401 (fixture)
 
 ADMIN = {"authorization": f"Bearer {HUB_ADMIN_TOKEN}"}
@@ -124,6 +128,101 @@ def test_an_agent_token_works_like_the_key(hub: str, start):
     httpx.post(f"{hub}/admin/v1/tenants/{tid}/api-key", headers=ADMIN)
     assert c.tool("status")["isError"]
     assert c.post({"jsonrpc": "2.0", "id": 99, "method": "ping"}).status_code == 401
+
+
+def agent_token(hub: str, tid: str, ttl_s: int = 600) -> str:
+    r = httpx.post(f"{hub}/admin/v1/tenants/{tid}/agent-tokens", headers=ADMIN, json={"ttl_s": ttl_s})
+    assert r.status_code == 201, r.text
+    return r.json()["agent_token"]
+
+
+def resolves(hub: str, key: str) -> bool:
+    return httpx.post(f"{hub}/admin/v1/resolve-key", headers=ADMIN, json={"api_key": key}).status_code == 200
+
+
+def test_an_agent_token_works_for_every_tool(hub: str, start, monkeypatch):
+    """What an OAuth client (ChatGPT) gets: an at_ token. A call runs with a token of its own."""
+    a = new_tenant(hub)
+    tid, base = a["tenant"]["tenant_id"], a["tenant"]["base_url"]
+    with RelayClient(base, a["api_key"]) as rc:
+        phone = simulate_phone_pairing(rc.create_pairing_token()["qr_payload"])
+    tok = agent_token(hub, tid)
+    seen: list[str] = []
+
+    async def fake_call(self, reason, context=None, urgent=False):
+        # The voice AI's relay work, with whatever client the server gave this request.
+        seen.append(self.client._http.headers["authorization"].removeprefix("Bearer "))
+        # (No LiveKit in this hub, so no real call: the relay requests a call's voice AI makes
+        # with that client after it, like the missed-call message, are what matters here.)
+        relay_id = (await asyncio.to_thread(self.client.status))["relay_id"]
+        await asyncio.to_thread(self.client.post_message, "missed you")
+        return {"relay_id": relay_id}
+
+    monkeypatch.setattr(AgentringTools, "call", fake_call)
+    s = start(admin_url=hub, admin_token=HUB_ADMIN_TOKEN, poll_s=0.3, sweep_s=0)
+    c = Client(s.url, tok)
+    c.initialize()
+    assert [p["name"] for p in c.tool("status")["structuredContent"]["phones"]] == ["Test Phone"]
+    sent = c.tool("send_message", text="from ChatGPT")["structuredContent"]
+    httpx.post(f"{base}/v1/messages", headers=phone["headers"], json={"text": "ok", "reply_to": sent["msg_id"]})
+    assert [m["text"] for m in c.tool("get_replies", wait_s=5)["structuredContent"]["replies"]] == ["ok"]
+
+    res = c.tool("call", reason="Deploy needs your OK")
+    assert not res["isError"], res
+    assert res["structuredContent"]["relay_id"].startswith("rly_")
+    # The call ran with a fresh token minted by the server, not the client's (which may expire mid-call).
+    assert len(seen) == 1 and seen[0].startswith("at_") and seen[0] != tok
+    assert resolves(hub, seen[0])
+    # That token is dropped after the call: not kept as one of the tenant's clients.
+    assert until(lambda: s.server.pool._open[tid].clients.keys() == {mcp_http.key_hash(tok)})
+    msgs = httpx.get(f"{base}/v1/messages", headers={"authorization": f"Bearer {tok}"}).json()["messages"]
+    assert [m["text"] for m in msgs if m["from"] == "agent"] == ["from ChatGPT", "missed you"]
+
+    # An API key is never swapped for a minted token.
+    seen.clear()
+    assert not Client(s.url, a["api_key"]).tool("call", reason="again")["isError"]
+    assert seen == [a["api_key"]]
+
+
+def test_a_call_goes_on_with_the_clients_token_if_the_hub_cannot_mint(hub: str, start, monkeypatch):
+    a = new_tenant(hub)
+    tok = agent_token(hub, a["tenant"]["tenant_id"])
+    seen: list[str] = []
+
+    async def fake_call(self, reason, context=None, urgent=False):
+        seen.append(self.client._http.headers["authorization"].removeprefix("Bearer "))
+        return {"ok": True}
+
+    async def no_token(self, tenant_id, ttl_s=3600):
+        return None
+
+    monkeypatch.setattr(AgentringTools, "call", fake_call)
+    monkeypatch.setattr(mcp_http.KeyResolver, "mint_agent_token", no_token)
+    s = start(admin_url=hub, admin_token=HUB_ADMIN_TOKEN, sweep_s=0)
+    assert not Client(s.url, tok).tool("call", reason="x")["isError"]
+    assert seen == [tok]
+
+
+def test_with_oauth_a_refused_agent_token_is_an_http_401(hub: str, start):
+    """Relay restarts and key rotations drop at_ tokens. The server may still have the token
+    cached as valid; with OAuth on, the client gets a 401 (and refreshes), not tool errors."""
+    meta = "https://cloud.example/.well-known/oauth-protected-resource/mcp"
+    a = new_tenant(hub)
+    tid = a["tenant"]["tenant_id"]
+    s = start(admin_url=hub, admin_token=HUB_ADMIN_TOKEN, sweep_s=0, oauth_resource_metadata=meta)
+    tok = agent_token(hub, tid)
+    c = Client(s.url, tok)
+    c.initialize()
+    assert not c.tool("status")["isError"]  # cached as valid
+    httpx.post(f"{hub}/admin/v1/tenants/{tid}/api-key", headers=ADMIN)  # revokes the token
+    c.n += 1
+    r = c.post({"jsonrpc": "2.0", "id": c.n, "method": "tools/call", "params": {"name": "status", "arguments": {}}})
+    assert r.status_code == 401
+    assert r.headers["www-authenticate"] == f'Bearer realm="agentring", resource_metadata="{meta}", error="invalid_token"'
+    # A new token for the same account (what a refresh gives) picks up the same session.
+    c2 = Client(s.url, agent_token(hub, tid))
+    c2.sid = c.sid
+    assert not c2.tool("status")["isError"]
 
 
 def test_a_deleted_tenants_mirror_goes_with_it(hub: str, start, tmp_path):

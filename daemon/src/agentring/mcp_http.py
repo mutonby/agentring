@@ -65,6 +65,7 @@ WRITE_TIMEOUT_S = 30.0  # a client gets this long to take what we wrote, like RE
 DISCONNECT_POLL_S = 1.0
 SWEEP_S = 3600.0  # how often to look for mirrors of deleted tenants (hub mode)
 SWEEP_PACE_S = 0.05  # between two tenants: checking one makes the hub load it
+AGENT_TOKEN_TTL_S = 3600  # a call's own agent token (the hub's maximum)
 
 _UNPARSABLE = object()  # a request body that is not JSON
 # A relay API key, or (hub mode) a short-lived agent token; ≤ 128 chars, like the hub's resolve-key.
@@ -112,6 +113,9 @@ class HttpConfig:
     write_timeout_s: float = WRITE_TIMEOUT_S
     sweep_s: float = SWEEP_S  # 0 = no sweep
     upgrade_url: str | None = None  # hosted: where users raise their plan's limits (added to quota errors)
+    # OAuth (RFC 9728): the protected-resource metadata URL that 401s point MCP clients at, so
+    # they can sign the user in (hosted: the control plane is the authorization server).
+    oauth_resource_metadata: str | None = None
 
     @property
     def hub(self) -> bool:
@@ -173,10 +177,34 @@ class HttpConfig:
                                         MAX_CONNECTIONS_PER_TENANT, int),
             sweep_s=pick("sweep_s", "AGENTRING_MCP_SWEEP_S", SWEEP_S, float),
             upgrade_url=env("AGENTRING_UPGRADE_URL") or None,
+            oauth_resource_metadata=check_resource_metadata(
+                pick("oauth_resource_metadata", "AGENTRING_OAUTH_RESOURCE_METADATA", None)),
         )
         if data_dir is not None:
             cfg.data_dir = Path(data_dir).expanduser()
         return cfg
+
+
+def check_resource_metadata(url: str | None) -> str | None:
+    """The OAuth protected-resource metadata URL, checked: absolute https (http only on a
+    private host, like a relay URL), and nothing that could break out of the quoted
+    `WWW-Authenticate` parameter it is sent in."""
+    if url is None:
+        return None
+    var = "AGENTRING_OAUTH_RESOURCE_METADATA"
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        raise ConfigError(f"{var}: not a URL") from None
+    if parts.scheme not in ("http", "https") or not parts.hostname or parts.fragment:
+        raise ConfigError(f"{var}: must be an absolute https:// URL")
+    if not re.fullmatch(r"[\x21-\x7e]+", url) or '"' in url or "\\" in url:
+        raise ConfigError(f"{var}: must not contain spaces, quotes or backslashes")
+    try:
+        check_relay_url(url)
+    except InsecureRelayError as e:
+        raise ConfigError(f"{var}: {e}") from None
+    return url
 
 
 # ------------------------------------------------------------------ key → relay
@@ -186,6 +214,7 @@ class HttpConfig:
 class Tenant:
     tenant_id: str  # hub tenant id, or relay_<relay_id> in self-hosted mode; names its state file
     base_url: str  # the relay API for this key (a hub tenant's is .../t/{tenant_id})
+    expires_at: int | None = None  # hub agent tokens (at_…): when the token stops working (ms epoch)
 
 
 class Unauthorized(Exception):
@@ -267,7 +296,11 @@ class KeyResolver:
                 now = time.monotonic()
                 for k in [k for k, (_, exp) in self._cache.items() if exp <= now] or list(self._cache)[:1000]:
                     self._cache.pop(k, None)
-            self._cache[h] = (tenant, time.monotonic() + self.cfg.resolve_ttl_s)
+            ttl = self.cfg.resolve_ttl_s
+            if tenant.expires_at is not None:  # an agent token: never remembered past its expiry
+                ttl = min(ttl, tenant.expires_at / 1000 - time.time())
+            if ttl > 0:
+                self._cache[h] = (tenant, time.monotonic() + ttl)
             return tenant
         finally:
             self._inflight.pop(h, None)
@@ -290,8 +323,10 @@ class KeyResolver:
         try:
             d = r.json()
             tid, base = str(d["tenant_id"]), str(d["base_url"]).rstrip("/")
-        except (ValueError, KeyError, TypeError):
+            exp = d.get("expires_at")
+        except (ValueError, KeyError, TypeError, AttributeError):
             raise UpstreamError("bad resolve-key answer") from None
+        expires_at = int(exp) if isinstance(exp, (int, float)) and not isinstance(exp, bool) else None
         if not _SAFE_ID.match(tid) or urlsplit(base).scheme not in ("http", "https"):
             raise UpstreamError("bad resolve-key answer")
         if self.cfg.relay_url:  # reach the relay on its internal address, not back through the proxy
@@ -301,7 +336,27 @@ class KeyResolver:
         except InsecureRelayError:
             log.error("the hub's base_url is plain http:// on a public host: set AGENTRING_RELAY_URL to its internal address")
             raise UpstreamError("insecure base_url") from None
-        return Tenant(tid, base)
+        return Tenant(tid, base, expires_at)
+
+    async def mint_agent_token(self, tenant_id: str, ttl_s: int = AGENT_TOKEN_TTL_S) -> str | None:
+        """Hub mode: a fresh agent token for the tenant, for work that must outlive the token a
+        request came with (a phone call). Never returned to the client, never logged. None if
+        the hub can't give one; the caller goes on with the request's own token."""
+        try:
+            r = await self._http.post(f"{self.cfg.admin_url}/admin/v1/tenants/{tenant_id}/agent-tokens",
+                                      json={"ttl_s": ttl_s},
+                                      headers={"authorization": f"Bearer {self.cfg.admin_token}"})
+        except httpx.HTTPError as e:
+            log.warning("could not get a call token for tenant %s: %s", tenant_id, type(e).__name__)
+            return None
+        try:
+            token = r.json()["agent_token"] if r.status_code == 201 else None
+        except (ValueError, KeyError, TypeError):
+            token = None
+        if not isinstance(token, str) or not token.startswith("at_") or not _API_KEY.match(token):
+            log.warning("could not get a call token for tenant %s: hub HTTP %d", tenant_id, r.status_code)
+            return None
+        return token
 
     async def _self_hosted(self, api_key: str) -> Tenant:
         base = self.cfg.relay_url or ""
@@ -378,9 +433,10 @@ class TenantPool:
         e.last_used = time.monotonic()
         return e.tools.with_client(client, tenant.base_url)
 
-    def release(self, tenant_id: str, api_key: str | None = None) -> bool:
+    def release(self, tenant_id: str, api_key: str | None = None, *, drop: bool = False) -> bool:
         """Done with a request. Returns True when the relay refused that request's key (it was
-        rotated or revoked): its client is dropped, and the caller should forget the key."""
+        rotated or revoked): its client is dropped, and the caller should forget the key.
+        `drop` retires the key's client anyway (a token minted for one request only)."""
         e = self._open.get(tenant_id)
         if e is None:
             return False
@@ -388,9 +444,9 @@ class TenantPool:
         if api_key is not None:
             h = key_hash(api_key)
             c = e.clients.get(h)
-            if c is not None and c.unauthorized:
+            if c is not None and (c.unauthorized or drop):
                 e.retired.append(e.clients.pop(h))
-                refused = True
+                refused = c.unauthorized
         e.active = max(0, e.active - 1)
         e.last_used = time.monotonic()
         if e.active == 0 and not e.tools.busy:
@@ -473,10 +529,23 @@ class Request:
         return "close" not in conn if self.version == "HTTP/1.1" else "keep-alive" in conn
 
 
-def _unauthorized(error: str | None = None) -> HttpError:
-    challenge = 'Bearer realm="agentring"' + (f', error="{error}"' if error else "")
-    return HttpError(401, "a relay API key is needed: Authorization: Bearer ak_..." if not error
-                     else "unknown API key", {"www-authenticate": challenge}, rpc=True)
+def _unauthorized(error: str | None = None, resource_metadata: str | None = None) -> HttpError:
+    """401 with a Bearer challenge. With OAuth on, it names the protected-resource metadata
+    (RFC 9728), which is how an MCP client finds where to sign the user in."""
+    if resource_metadata is None:
+        challenge = 'Bearer realm="agentring"' + (f', error="{error}"' if error else "")
+        return HttpError(401, "a relay API key is needed: Authorization: Bearer ak_..." if not error
+                         else "unknown API key", {"www-authenticate": challenge}, rpc=True)
+    challenge = f'Bearer realm="agentring", resource_metadata="{resource_metadata}"' + (f', error="{error}"' if error else "")
+    return HttpError(401, "authorization needed: sign in (OAuth) or send Authorization: Bearer ak_..." if not error
+                     else "unknown or expired token: sign in again (OAuth) or check the API key",
+                     {"www-authenticate": challenge}, rpc=True)
+
+
+def _is_call(m: Any) -> bool:
+    """A tools/call of the `call` tool (a phone call, which may last longer than a token)."""
+    return (is_request(m) and m["method"] == "tools/call" and isinstance(m.get("params"), dict)
+            and m["params"].get("name") == "call")
 
 
 def _slow(m: Any) -> bool:
@@ -733,16 +802,17 @@ class McpHttpServer:
         that the key still works, e.g. right after the account was deleted)."""
         scheme, _, key = req.headers.get("authorization", "").partition(" ")
         key = key.strip()
+        meta = self.cfg.oauth_resource_metadata
         if scheme.lower() != "bearer" or not key:
-            raise _unauthorized()
+            raise _unauthorized(None, meta)
         if not _API_KEY.match(key):
-            raise _unauthorized("invalid_token")
+            raise _unauthorized("invalid_token", meta)
         if fresh:
             self.resolver.forget(key)
         try:
             tenant = await self.resolver.resolve(key)
         except Unauthorized:
-            raise _unauthorized("invalid_token") from None
+            raise _unauthorized("invalid_token", meta) from None
         except UpstreamError:
             raise HttpError(503, "cannot check the API key right now; try again", {"retry-after": "5"},
                             rpc=True) from None
@@ -875,11 +945,20 @@ class McpHttpServer:
         info["rpc"] = ",".join(_describe(m) for m in requests)[:120]
 
         cost = sum(1 for m in requests if m["method"] == "tools/call")
-        running = self.inflight.get(tenant.tenant_id, 0)
+        if cost and self.inflight.get(tenant.tenant_id, 0) + cost > self.cfg.max_inflight:
+            raise HttpError(429, f"too many tool calls at once (limit {self.cfg.max_inflight})", {"retry-after": "5"},
+                            rpc=True)
+        # A phone call can outlast a short-lived agent token (an OAuth access token lives an hour
+        # and may be minutes from its end): the call gets a token of its own, so the voice AI can
+        # still follow the call, end it and leave a message when the request's token has expired.
+        run_key = key
+        if self.cfg.hub and key.startswith("at_") and any(_is_call(m) for m in requests):
+            run_key = await self.resolver.mint_agent_token(tenant.tenant_id) or key
+        running = self.inflight.get(tenant.tenant_id, 0)  # again: minting awaited
         if cost and running + cost > self.cfg.max_inflight:
             raise HttpError(429, f"too many tool calls at once (limit {self.cfg.max_inflight})", {"retry-after": "5"},
                             rpc=True)
-        tools = self.pool.acquire(tenant, key)
+        tools = self.pool.acquire(tenant, run_key)
         self.inflight[tenant.tenant_id] = running + cost
         tasks: list[tuple[dict[str, Any], asyncio.Task]] = []
         for m in requests:
@@ -887,7 +966,7 @@ class McpHttpServer:
             tasks.append((m, t))
             if session is not None:
                 session.running[m["id"]] = t
-        done_all = asyncio.ensure_future(self._finish(tenant, key, session, tasks, cost))
+        done_all = asyncio.ensure_future(self._finish(tenant, key, session, tasks, cost, run_key))
         self._background.add(done_all)
         done_all.add_done_callback(self._background.discard)
 
@@ -895,6 +974,8 @@ class McpHttpServer:
         if not stream:
             if await self._client_left(tasks, reader, writer):
                 return 200, False
+            if self._refused_oauth_token(key, run_key, tools, tasks):
+                raise _unauthorized("invalid_token", self.cfg.oauth_resource_metadata)
             out = [r for r in (_outcome(m, t) for m, t in tasks) if r is not None]
             if not out:  # all cancelled
                 await self._send(writer, 202, keep_alive=req.keep_alive)
@@ -919,9 +1000,20 @@ class McpHttpServer:
                 return True
         return False
 
+    def _refused_oauth_token(self, key: str, run_key: str, tools: AgentringTools,
+                             tasks: list[tuple[dict[str, Any], asyncio.Task]]) -> bool:
+        """With OAuth on, a short-lived agent token the relay refused during the request (it
+        expired, or a relay restart dropped it) is answered with an HTTP 401 rather than tool
+        errors, so the client refreshes its token and retries. A refused key means nothing
+        reached the relay. Never after a phone call: its result must not be lost."""
+        return (self.cfg.oauth_resource_metadata is not None and key.startswith("at_") and run_key == key
+                and tools.client.unauthorized and not any(_is_call(m) for m, _ in tasks))
+
     async def _finish(self, tenant: Tenant, key: str, session: Session | None,
-                      tasks: list[tuple[dict[str, Any], asyncio.Task]], cost: int) -> None:
-        """Releases the tenant once every request of a POST is done (even after the client left)."""
+                      tasks: list[tuple[dict[str, Any], asyncio.Task]], cost: int, run_key: str | None = None) -> None:
+        """Releases the tenant once every request of a POST is done (even after the client left).
+        `run_key` is the token the tools ran with, when it is not the request's own (a call's)."""
+        run_key = run_key or key
         try:
             await asyncio.gather(*(t for _, t in tasks), return_exceptions=True)
         finally:
@@ -934,7 +1026,7 @@ class McpHttpServer:
                 self.inflight[tenant.tenant_id] = left
             else:
                 self.inflight.pop(tenant.tenant_id, None)
-            if self.pool.release(tenant.tenant_id, key):
+            if self.pool.release(tenant.tenant_id, run_key, drop=run_key != key):
                 self.resolver.forget(key)  # rotated or revoked: the next request gets an HTTP 401
                 try:
                     await self._reap(tenant.tenant_id)  # or the whole tenant is gone

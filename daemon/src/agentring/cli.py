@@ -729,6 +729,10 @@ def mcp_http(
     allow_origin: Annotated[Optional[list[str]], typer.Option("--allow-origin", help="Browser Origin allowed to use "
                                                               "/mcp, repeatable; '*' = any (default "
                                                               "AGENTRING_MCP_ALLOWED_ORIGINS, comma-separated; else none).")] = None,
+    oauth_resource_metadata: Annotated[Optional[str], typer.Option("--oauth-resource-metadata", help="OAuth: the "
+                                                                   "protected-resource metadata URL (RFC 9728) that 401s "
+                                                                   "point clients at (default "
+                                                                   "AGENTRING_OAUTH_RESOURCE_METADATA; else none).")] = None,
 ) -> None:
     """Run as a remote MCP server (Streamable HTTP at /mcp) for many users; each sends its relay API key."""
     from pathlib import Path
@@ -737,7 +741,8 @@ def mcp_http(
 
     try:
         cfg = HttpConfig.from_env(host=host, port=port, relay_url=relay_url, data_dir=Path(data_dir) if data_dir else None,
-                                  max_calls=max_calls, max_body=max_body, allowed_origins=allow_origin or None)
+                                  max_calls=max_calls, max_body=max_body, allowed_origins=allow_origin or None,
+                                  oauth_resource_metadata=oauth_resource_metadata)
     except ConfigError as e:
         raise _fail(str(e)) from None
     run_http(cfg)
