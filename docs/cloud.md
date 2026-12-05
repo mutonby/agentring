@@ -173,9 +173,11 @@ validation:
 - **Authorization:** `GET /oauth/authorize`, code flow with PKCE `S256` required, the
   `resource` parameter (RFC 8707) accepted. The user signs in to agentring.io if needed
   (magic link or Google) and allows or denies the client on a consent page.
-- **Tokens:** `POST /oauth/token` with `authorization_code` (single-use codes, stored
-  hashed, PKCE checked) or `refresh_token` (rotated on every use). `POST /oauth/revoke`
-  (RFC 7009) disconnects the client.
+- **Tokens:** `POST /oauth/token` with `authorization_code` (single-use codes valid 60 s,
+  stored hashed, PKCE checked; a code used twice revokes the connection it opened) or
+  `refresh_token` (rotated on every use; the replaced one still works for 60 s, so a client
+  whose response got lost can retry). A connection unused for 180 days is dropped.
+  `POST /oauth/revoke` (RFC 7009) disconnects the client.
 - **Access token = a hub agent token** (`at_…`, 1 h) minted for the account's tenant
   through the admin API. `mcp-http` and the relay already accept those, quotas included.
   Refresh tokens live only in the control plane's database, hashed, tied to the account and
