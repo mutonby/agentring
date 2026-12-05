@@ -85,7 +85,7 @@ Tenant  = { tenant_id, base_url, agent_name, limits: Limits, disabled: bool, cre
 | `POST /admin/v1/tenants/{tid}/agent-tokens` | `{ttl_s?}` (30–3600, default 600) | `201 {agent_token: "at_…", expires_at: ms}` |
 | `GET /admin/v1/tenants/{tid}/devices` | | `200 {devices: Device[]}` |
 | `DELETE /admin/v1/tenants/{tid}/devices/{device_id}` | | `204` |
-| `POST /admin/v1/resolve-key` | `{api_key}` (an API key or an agent token) | `200 {tenant_id, base_url}`, `404 not_found`, or `403 tenant_disabled` |
+| `POST /admin/v1/resolve-key` | `{api_key}` (an API key or an agent token) | `200 {tenant_id, base_url}` (plus `expires_at: ms` for an agent token), `404 not_found`, or `403 tenant_disabled` |
 
 **Agent tokens** let the control plane act as a tenant's agent without keeping its API
 key (e.g. "send me a test message" / "call me now" buttons): `Authorization: Bearer at_…`
@@ -99,12 +99,17 @@ deleting the tenant or restarting the relay revokes them.
 `get_replies`, `call`, `status`) over MCP Streamable HTTP at `POST /mcp`.
 
 - **Auth:** `Authorization: Bearer ak_…` (the tenant's relay API key, or an agent token
-  `at_…` from the admin API); anything else
-  gets `401` with `WWW-Authenticate: Bearer`.
+  `at_…` from the admin API, which is also what [OAuth](#oauth-chatgpt-claudeai-connectors)
+  clients get as their access token); anything else gets `401` with
+  `WWW-Authenticate: Bearer realm="agentring"`. With `AGENTRING_OAUTH_RESOURCE_METADATA`
+  set, the challenge also names the protected-resource metadata:
+  `Bearer realm="agentring", resource_metadata="<url>"` (and `, error="invalid_token"` when
+  a token was sent but refused).
 - **Which relay:** with `AGENTRING_HUB_ADMIN_URL` + admin token
   (`AGENTRING_HUB_ADMIN_TOKEN_FILE` or `AGENTRING_HUB_ADMIN_TOKEN`), the key is resolved
   to `{tenant_id, base_url}` with `POST /admin/v1/resolve-key` (positive answers cached
-  5 minutes by a hash of the key; `404` → `401` to the client; the hub unreachable or
+  5 minutes by a hash of the key, an agent token never past its `expires_at`; `404` →
+  `401` to the client; the hub unreachable or
   refusing the admin token → `503`). The admin URL must be the relay's internal
   address (the admin API hides from proxied requests). If `AGENTRING_RELAY_URL` is also
   set, tenants are reached at `{AGENTRING_RELAY_URL}/t/{tenant_id}` (internal) instead
@@ -115,6 +120,10 @@ deleting the tenant or restarting the relay revokes them.
   of that provider's voices, and `caller_name` the name the phone shows), with a global cap on concurrent calls
   (`AGENTRING_MCP_MAX_CALLS`, default 4; over it the tool error is `busy`). The
   relay's own one-call-per-tenant rule still applies. `agents.yaml` is never used.
+  A `call` requested with an agent token runs with a fresh agent token of its own (1 h,
+  minted through the admin API, never sent to the client or logged), so the voice AI can
+  still follow the call, end it and leave the missed-call message when the client's
+  token expires mid-call; if the hub can't mint one, the request's token is used.
 - **Plan limits:** a `quota_exceeded` tool error ends with "The user's agentring plan
   limit is reached" and, with `AGENTRING_UPGRADE_URL` set, the link to upgrade; a call
   the relay ended for minutes (`end_reason: quota`) returns a `note` saying so. Shortly
@@ -143,8 +152,40 @@ deleting the tenant or restarting the relay revokes them.
 - Install in Claude Code:
   `claude mcp add --transport http agentring https://{domain}/mcp --header "Authorization: Bearer ak_…"`
 
-All options: [agents.md](agents.md#remote-mcp-http). OAuth (for claude.ai custom
-connectors) is a later step.
+All options: [agents.md](agents.md#remote-mcp-http).
+
+## OAuth (ChatGPT, claude.ai connectors)
+
+ChatGPT custom connectors (and so ChatGPT dots) and claude.ai custom connectors take an
+MCP URL and sign the user in with OAuth; they can't send a fixed `Authorization` header.
+On agentring cloud the **control plane is the OAuth 2.1 authorization server** (MCP
+authorization spec), and `mcp-http` stays the resource server without any new token
+validation:
+
+- **Issuer** `https://agentring.io`. Metadata: `/.well-known/oauth-authorization-server`
+  (RFC 8414) and `/.well-known/oauth-protected-resource` and
+  `/.well-known/oauth-protected-resource/mcp` (RFC 9728, resource `https://agentring.io/mcp`).
+  `mcp-http` runs with
+  `AGENTRING_OAUTH_RESOURCE_METADATA=https://agentring.io/.well-known/oauth-protected-resource/mcp`,
+  so its `401` tells the client where to start.
+- **Clients** register themselves: `POST /oauth/register` (RFC 7591), public clients only
+  (`token_endpoint_auth_method: none`), redirect URIs https (or http on localhost).
+- **Authorization:** `GET /oauth/authorize`, code flow with PKCE `S256` required, the
+  `resource` parameter (RFC 8707) accepted. The user signs in to agentring.io if needed
+  (magic link or Google) and allows or denies the client on a consent page.
+- **Tokens:** `POST /oauth/token` with `authorization_code` (single-use codes, stored
+  hashed, PKCE checked) or `refresh_token` (rotated on every use). `POST /oauth/revoke`
+  (RFC 7009) disconnects the client.
+- **Access token = a hub agent token** (`at_…`, 1 h) minted for the account's tenant
+  through the admin API. `mcp-http` and the relay already accept those, quotas included.
+  Refresh tokens live only in the control plane's database, hashed, tied to the account and
+  the client. Disconnecting an app on the dashboard stops its refreshes at once; an access
+  token already issued keeps working until it expires (at most 1 h). Deleting the account
+  deletes the tenant, which ends every token at once.
+- Agent tokens are kept in the relay's memory: a relay restart or an API key rotation
+  revokes every access token. `mcp-http` then answers `401` (with OAuth on, also for a
+  token the relay refused during a request, except a phone call, whose result is
+  returned), and clients refresh.
 
 ## Control plane (private repo)
 

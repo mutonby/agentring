@@ -94,12 +94,14 @@ agentring mcp-http --relay-url https://relay.example.com          # listens on 1
 | | `AGENTRING_UPGRADE_URL` | none | Hosted plans: where users raise their limits. Added to `quota_exceeded` tool errors and to the result of a call the relay cut off for minutes, so the agent can pass the link on. `agentring mcp` (stdio) reads it too. |
 | `--max-body` | `AGENTRING_MCP_MAX_BODY` | `1048576` | Largest request body (bytes); larger gets 413. |
 | `--allow-origin` | `AGENTRING_MCP_ALLOWED_ORIGINS` (comma-separated) | none | Browser `Origin`s allowed to use `/mcp` (`*` = any). Requests from any other Origin get 403; MCP clients that are not browsers send none. |
+| `--oauth-resource-metadata` | `AGENTRING_OAUTH_RESOURCE_METADATA` | none | OAuth: the protected-resource metadata URL (RFC 9728) of an authorization server you run, e.g. `https://agentring.io/.well-known/oauth-protected-resource/mcp`. `401`s then carry `WWW-Authenticate: Bearer realm="agentring", resource_metadata="<url>"`. https only (http on a private host). |
 
 How it behaves:
 
 - **Auth.** No key, or one the relay (or hub) doesn't know: `401` with
   `WWW-Authenticate: Bearer`. A working key is remembered for 5 minutes (by its
-  hash; keys are never logged).
+  hash; keys are never logged). With `AGENTRING_OAUTH_RESOURCE_METADATA`, the `401`
+  points OAuth clients at the sign-in ([cloud.md](cloud.md#oauth-chatgpt-claudeai-connectors)).
 - **Protocol.** `POST /mcp` takes JSON-RPC (`initialize`, `ping`, `tools/list`,
   `tools/call`, notifications, `notifications/cancelled`; batches too). `initialize`
   returns an `Mcp-Session-Id`; send it back on later requests (an unknown or expired
@@ -224,11 +226,30 @@ you, and anything you can run as a command can be consulted from a call.
 | opencode | `opencode.json`: `"mcp": {"agentring": {"type": "local", "command": ["agentring", "mcp"], "timeout": 1800000}}` |
 | OpenClaw | `agentring connect openclaw`, or by hand: `openclaw mcp set agentring '{"command":"agentring","args":["mcp"],"requestTimeoutMs":1800000}'` |
 | Hermes | `agentring connect hermes`, or by hand in `~/.hermes/config.yaml`: `mcp_servers: {agentring: {command: agentring, args: [mcp], timeout: 1800}}` |
+| ChatGPT (and ChatGPT dots) | agentring cloud only: a custom connector with URL `https://agentring.io/mcp` and OAuth ([below](#chatgpt-and-chatgpt-dots)) |
 | Grok Build | `grok mcp add agentring -- agentring mcp` (its default tool timeout is long enough). With agentring cloud, the plugin instead: `grok plugin install mutonby/agentring#plugins/agentring --trust` and `AGENTRING_API_KEY` in your environment ([plugins/agentring](../plugins/agentring)) |
 | Anything else | the `mcpServers` JSON above, the `agentring` CLI, or the [REST API](#rest-api-n8n-scripts) |
 
 Add [`skills/agentring`](../skills/agentring) where the harness reads skills, so the
 agent knows when to message and when to call (`agentring connect` does it for you).
+
+### ChatGPT (and ChatGPT dots)
+
+ChatGPT connects to remote MCP servers as custom connectors, which sign in with OAuth
+instead of an API key. agentring cloud supports that
+([cloud.md](cloud.md#oauth-chatgpt-claudeai-connectors)); agentring is not in ChatGPT's
+app directory, so you add it yourself:
+
+1. Create an agentring.io account and pair your phone from the dashboard.
+2. In ChatGPT: Settings → Apps & Connectors → turn on developer mode → create a
+   connector. URL `https://agentring.io/mcp`, authentication OAuth.
+3. ChatGPT opens agentring.io: sign in and allow the connection.
+4. In a chat, or in a dot that runs a recurring task, ask it to call or message you,
+   e.g. "Every morning at 9, check the status page and call me if anything is down".
+
+`call` blocks until the call ends. If the client stops waiting before that, the call
+goes on, and the user still gets the missed-call message if they didn't answer.
+Disconnect from ChatGPT's settings or from the agentring dashboard.
 
 ### `agentring connect` (OpenClaw, Hermes)
 
