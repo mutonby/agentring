@@ -276,7 +276,7 @@ describe("hub mode", () => {
     expect(sent.json.from).toBe("agent");
     expect((await http("POST", `/t/${a.tid}/v1/messages`, tok, { text: "again" })).status).toBe(402);
     expect((await http("GET", `/t/${b.tid}/v1/status`, tok)).status).toBe(401);
-    expect((await resolve(agent_token)).json()).toEqual({ tenant_id: a.tid, base_url: a.tenant.base_url });
+    expect((await resolve(agent_token)).json()).toEqual({ tenant_id: a.tid, base_url: a.tenant.base_url, expires_at });
     expect((await resolve("at_unknown")).statusCode).toBe(404);
 
     // Bounds, unknown tenants, admin only.

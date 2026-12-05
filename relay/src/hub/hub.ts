@@ -254,8 +254,13 @@ export class Hub {
 
   /** The tenant an agent token belongs to, while it is valid. */
   agentTokenTenant(token: string): string | undefined {
+    return this.agentTokenEntry(token)?.tenantId;
+  }
+
+  /** The tenant an agent token belongs to and when it expires, while it is valid. */
+  agentTokenEntry(token: string): { tenantId: string; expiresAt: number } | undefined {
     const e = this.agentTokens.get(sha256(token).toString("hex"));
-    return e && e.expiresAt > Date.now() ? e.tenantId : undefined;
+    return e && e.expiresAt > Date.now() ? { tenantId: e.tenantId, expiresAt: e.expiresAt } : undefined;
   }
 
   /** When the token expires, if it is valid for this tenant. */
@@ -519,11 +524,13 @@ export async function buildHub(cfg: Config, opts: HubOptions): Promise<{ app: Fa
       },
       async (req) => {
         const key = req.body.api_key;
-        // An agent token (`at_…`) resolves like the tenant's API key while it is valid.
-        const r = key.startsWith("at_") ? hub.registry.get(hub.agentTokenTenant(key) ?? "") : hub.registry.byApiKey(key);
+        // An agent token (`at_…`) resolves like the tenant's API key while it is valid, plus
+        // when it expires (so mcp-http caches it no longer than that).
+        const token = key.startsWith("at_") ? hub.agentTokenEntry(key) : undefined;
+        const r = key.startsWith("at_") ? hub.registry.get(token?.tenantId ?? "") : hub.registry.byApiKey(key);
         if (!r) throw notFound("API key");
         if (r.disabled) throw new ApiError(403, "tenant_disabled", "This account is disabled");
-        return { tenant_id: r.tenant_id, base_url: hub.baseUrl(r.tenant_id) };
+        return { tenant_id: r.tenant_id, base_url: hub.baseUrl(r.tenant_id), ...(token ? { expires_at: token.expiresAt } : {}) };
       },
     );
   });
