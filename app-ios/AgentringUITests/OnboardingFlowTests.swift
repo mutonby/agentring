@@ -172,8 +172,14 @@ final class OnboardingFlowTests: XCTestCase {
         XCTAssertTrue(picker.exists, "no voice picker")
         XCTAssertTrue(picker.label.contains("Default"), picker.label)
         picker.tap()
-        let rex = app.buttons["Rex · male"]
+        let rex = app.buttons["voice_rex"]
         XCTAssertTrue(rex.waitForExistence(timeout: 5), "voice not listed")
+        XCTAssertEqual(rex.label, "Rex · male")
+        XCTAssertTrue(app.buttons["voice_default"].isSelected, "Default not checked")
+        // test-ui.sh sets a sample URL template: every voice can be heard, "Default" can't.
+        XCTAssertTrue(app.buttons["Listen to Rex"].exists, "no sample button")
+        XCTAssertTrue(app.buttons["Listen to Ara"].exists)
+        XCTAssertFalse(app.buttons["play_default"].exists)
         snap("13-voices")
         rex.tap()
         var voice: String?
@@ -182,8 +188,12 @@ final class OnboardingFlowTests: XCTestCase {
             if voice != "rex" { usleep(500_000) }
         }
         XCTAssertEqual(voice, "rex", "the relay didn't get the voice")
-        XCTAssertTrue(picker.label.contains("Rex"), picker.label)
+        XCTAssertTrue(rex.isSelected, "Rex not checked")
+        XCTAssertFalse(app.buttons["voice_default"].isSelected)
         snap("14-voice-picked")
+        app.navigationBars.buttons.firstMatch.tap() // back to Settings
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertTrue(picker.label.contains("Rex"), picker.label)
         // No monthly limit on a self-hosted relay: no call minutes shown.
         app.tabBars.buttons["Home"].tap()
         XCTAssertFalse(app.otherElements["callMinutes"].exists)

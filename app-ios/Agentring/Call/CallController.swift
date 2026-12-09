@@ -51,7 +51,10 @@ final class CallController: NSObject {
     enum InviteSource { case push, socket }
 
     private(set) var info: CallInfo?
-    private(set) var phase: CallPhase?
+    private(set) var phase: CallPhase? {
+        // A call takes the audio session: a voice sample must not play over it.
+        didSet { if phase != nil { VoiceSamplePlayer.shared.stopForCall() } }
+    }
     private(set) var muted = false
     private(set) var speaker = false
     private(set) var reconnecting = false

@@ -215,6 +215,8 @@ public struct Status: Codable, Sendable {
     public var voice: String?
     /// The voices the user can pick from. Missing or empty = no choice offered (hide the picker).
     public var voices: [VoiceOption]?
+    /// URL template of voice samples with `{voice}` and `{lang}`; nil = no samples (see `VoiceSamples`).
+    public var voiceSampleUrl: String?
     /// This month's call time on a plan with a monthly limit; nil = unlimited.
     public var callTime: CallTime?
 
@@ -226,6 +228,7 @@ public struct Status: Codable, Sendable {
         case pushProvider = "push_provider"
         case activeCall = "active_call"
         case voice, voices
+        case voiceSampleUrl = "voice_sample_url"
         case callTime = "call_time"
     }
 }
@@ -238,6 +241,28 @@ public struct VoiceOption: Codable, Equatable, Hashable, Identifiable, Sendable 
     public init(id: String, gender: String? = nil) {
         self.id = id
         self.gender = gender
+    }
+}
+
+/// Voice samples: `Status.voiceSampleUrl` is a template like
+/// `https://agentring.io/voices/{voice}-{lang}.mp3`.
+public enum VoiceSamples {
+    /// The sample languages the relay offers; anything else falls back to English.
+    public static let languages = ["en", "es"]
+
+    /// `es` when the app runs in Spanish, else `en` (pass `Bundle.main.preferredLocalizations`).
+    public static func lang(preferredLocalizations: [String]) -> String {
+        let first = preferredLocalizations.first.map { String($0.prefix(2)).lowercased() }
+        return first.flatMap { languages.contains($0) ? $0 : nil } ?? "en"
+    }
+
+    /// The sample of `voice`, or nil when the template is missing or doesn't give an https URL.
+    public static func url(template: String?, voice: String, lang: String) -> URL? {
+        guard let template, template.contains("{voice}"),
+              let id = voice.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { return nil }
+        let s = template.replacingOccurrences(of: "{voice}", with: id).replacingOccurrences(of: "{lang}", with: lang)
+        guard let url = URL(string: s), url.scheme?.lowercased() == "https", url.host != nil else { return nil }
+        return url
     }
 }
 

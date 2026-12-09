@@ -33,6 +33,8 @@ final class AppModel {
     private(set) var voices: [VoiceOption] = []
     /// The picked voice; nil = the agent's default.
     private(set) var voice: String?
+    /// URL template of voice samples (`voice_sample_url`); nil = no samples.
+    private(set) var voiceSampleUrl: String?
     var pushState: PushState = .unknown
     let messages = MessageStore()
 
@@ -85,6 +87,7 @@ final class AppModel {
 
     /// Background without a call: the socket would be cut anyway; push takes over.
     func enteredBackground() {
+        VoiceSamplePlayer.shared.stop()
         guard CallController.shared.phase?.isLive != true else { return }
         socket?.stop()
     }
@@ -96,6 +99,7 @@ final class AppModel {
             agentOnline = status.agentOnline
             callTime = status.callTime
             voices = status.voices ?? []
+            voiceSampleUrl = status.voiceSampleUrl
             if !savingVoice { voice = status.voice }
             CallController.shared.onActiveCall(status.activeCall)
             let page = try await api.listMessages(limit: 200)
@@ -213,6 +217,7 @@ final class AppModel {
         callTime = nil
         voices = []
         voice = nil
+        voiceSampleUrl = nil
         pushState = .unknown
         selectedTab = .home
     }

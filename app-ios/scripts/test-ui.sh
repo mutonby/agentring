@@ -8,7 +8,8 @@ sim="${1:-iPhone 18 Pro}"; shift || true
 log="$(mktemp)"
 key="ak_ui_$(openssl rand -hex 12)"
 relay_data="$(mktemp -d)"
-DATA_DIR="$relay_data" PORT=18091 AGENTRING_API_KEY="$key" AGENTRING_VOICES="ara:female,rex:male,sal:neutral" "$here/dev-relay.sh" >"$log" 2>&1 &
+DATA_DIR="$relay_data" PORT=18091 AGENTRING_API_KEY="$key" AGENTRING_VOICES="ara:female,rex:male,sal:neutral" \
+  AGENTRING_VOICE_SAMPLE_URL="https://agentring.io/voices/{voice}-{lang}.mp3" "$here/dev-relay.sh" >"$log" 2>&1 &
 relay_pid=$!
 trap 'kill $relay_pid 2>/dev/null; pkill -P $relay_pid 2>/dev/null || true' EXIT
 for _ in $(seq 100); do grep -q "pairing code:" "$log" && break; sleep 0.2; done
@@ -41,7 +42,7 @@ case "$agent" in
     uv run --project "$repo/daemon" --extra voice python "$here/fake-agent.py" "http://127.0.0.1:18091" "$key" >"$agent_log" 2>&1 &
     agent_pid=$! ;;
 esac
-trap 'kill ${agent_pid:-} $relay_pid 2>/dev/null; pkill -P $relay_pid 2>/dev/null; pkill -f "agentring.*serve --ai" 2>/dev/null; pkill -f fake-agent.py 2>/dev/null || true' EXIT
+trap 'set +e; kill ${agent_pid:-} $relay_pid 2>/dev/null; pkill -P $relay_pid 2>/dev/null; pkill -f "agentring.*serve --ai" 2>/dev/null; pkill -f fake-agent.py 2>/dev/null || true' EXIT
 echo "agent: $agent (log $agent_log)"
 sleep "${AGENT_WARMUP_S:-6}"
 TEST_RUNNER_AGENTRING_UI_RELAY="http://127.0.0.1:18091" TEST_RUNNER_AGENTRING_UI_API_KEY="$key" \

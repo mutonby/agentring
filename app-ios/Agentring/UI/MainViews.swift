@@ -289,8 +289,6 @@ struct Bubble: View {
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var confirmUnpair = false
-    @State private var savingVoice = false
-    @State private var voiceError: String?
 
     var body: some View {
         List {
@@ -302,16 +300,12 @@ struct SettingsView: View {
             }
             if !model.voices.isEmpty {
                 Section {
-                    Picker(L("voice_on_calls"), selection: voiceSelection) {
-                        Text(L("voice_default")).tag(String?.none)
-                        ForEach(voiceRows) { v in
-                            Text(Self.label(v)).tag(Optional(v.id))
-                        }
+                    NavigationLink {
+                        VoicePickerView()
+                    } label: {
+                        LabeledContent(L("voice_on_calls"), value: VoicePickerView.label(of: model.voice, in: model.voices))
                     }
-                    .disabled(savingVoice)
                     .accessibilityIdentifier("voicePicker")
-                } footer: {
-                    if let voiceError { Text(voiceError).foregroundStyle(Brand.danger) }
                 }
             }
             Section {
@@ -333,25 +327,85 @@ struct SettingsView: View {
     }
 }
 
-extension SettingsView {
-    /// Selecting a voice saves it on the relay; on failure the model puts the old one back.
-    private var voiceSelection: Binding<String?> {
-        Binding(
-            get: { model.voice },
-            set: { newVoice in
-                guard newVoice != model.voice else { return }
-                savingVoice = true
-                voiceError = nil
-                Task {
-                    voiceError = await model.setVoice(newVoice)
-                    savingVoice = false
-                }
+/// "Voice on calls": pick the voice the agent talks with, listening to each one first.
+struct VoicePickerView: View {
+    @Environment(AppModel.self) private var model
+    @State private var sampler = VoiceSamplePlayer.shared
+    @State private var saving = false
+    @State private var error: String?
+
+    var body: some View {
+        List {
+            Section {
+                row(nil, title: L("voice_default"))
+                ForEach(voiceRows) { v in row(v.id, title: Self.label(v)) }
+            } footer: {
+                if let error { Text(error).foregroundStyle(Brand.danger) }
             }
-        )
+        }
+        .navigationTitle(L("voice_on_calls"))
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { sampler.onError = { message in error = message } }
+        .onDisappear {
+            sampler.stop()
+            sampler.onError = nil
+        }
     }
 
-    /// The offered voices, plus the current one if the relay no longer lists it (so the
-    /// picker always shows what is in effect).
+    private func row(_ id: String?, title: String) -> some View {
+        let selected = model.voice == id
+        return HStack(spacing: 12) {
+            Button {
+                select(id)
+            } label: {
+                HStack {
+                    Text(title).foregroundStyle(Color.primary)
+                    Spacer()
+                    if selected {
+                        Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(Brand.primary)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(saving)
+            .accessibilityLabel(title)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier("voice_\(id ?? "default")")
+            if let id, let url = sampleURL(id) {
+                let playing = sampler.playing == id
+                Button {
+                    error = nil
+                    if playing { sampler.stop() } else { sampler.play(id, url: url) }
+                } label: {
+                    Image(systemName: playing ? "stop.circle.fill" : "play.circle.fill")
+                        .font(.title2).foregroundStyle(Brand.primary)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(playing ? L("voice_sample_stop") : String(format: L("voice_sample_play"), Self.name(id)))
+                .accessibilityIdentifier("play_\(id)")
+            }
+        }
+    }
+
+    private func sampleURL(_ id: String) -> URL? {
+        VoiceSamples.url(template: model.voiceSampleUrl, voice: id,
+                         lang: VoiceSamples.lang(preferredLocalizations: Bundle.main.preferredLocalizations))
+    }
+
+    /// Saves the choice on the relay; on failure the model puts the old one back.
+    private func select(_ id: String?) {
+        guard id != model.voice, !saving else { return }
+        saving = true
+        error = nil
+        Task {
+            error = await model.setVoice(id)
+            saving = false
+        }
+    }
+
+    /// The offered voices, plus the current one if the relay no longer lists it.
     private var voiceRows: [VoiceOption] {
         if let v = model.voice, !model.voices.contains(where: { $0.id == v }) {
             return model.voices + [VoiceOption(id: v)]
@@ -359,15 +413,23 @@ extension SettingsView {
         return model.voices
     }
 
+    /// "ara" → "Ara".
+    static func name(_ id: String) -> String { id.prefix(1).uppercased() + id.dropFirst() }
+
     /// "Ara · female", or just "Ara" when the gender is unknown.
     static func label(_ v: VoiceOption) -> String {
-        let name = v.id.prefix(1).uppercased() + v.id.dropFirst()
         switch v.gender {
-        case "female": return name + " · " + L("voice_gender_female")
-        case "male": return name + " · " + L("voice_gender_male")
-        case "neutral": return name + " · " + L("voice_gender_neutral")
-        default: return name
+        case "female": return name(v.id) + " · " + L("voice_gender_female")
+        case "male": return name(v.id) + " · " + L("voice_gender_male")
+        case "neutral": return name(v.id) + " · " + L("voice_gender_neutral")
+        default: return name(v.id)
         }
+    }
+
+    /// The current choice as shown in Settings.
+    static func label(of voice: String?, in voices: [VoiceOption]) -> String {
+        guard let voice else { return L("voice_default") }
+        return label(voices.first { $0.id == voice } ?? VoiceOption(id: voice))
     }
 }
 

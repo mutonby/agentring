@@ -138,3 +138,6 @@
 "voice_gender_male" = "male";
 "voice_gender_neutral" = "neutral";
 "voice_change_failed" = "Couldn't change the voice: %1$@";
+"voice_sample_play" = "Listen to %1$@";
+"voice_sample_stop" = "Stop";
+"voice_sample_failed" = "Couldn't play the sample";

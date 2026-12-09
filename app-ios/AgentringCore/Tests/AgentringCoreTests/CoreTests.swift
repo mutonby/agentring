@@ -55,6 +55,22 @@ func fixture(_ path: String) throws -> String {
         #expect(s.voice == nil)
         #expect(s.voices == nil)
         #expect(s.callTime == nil)
+        #expect(s.voiceSampleUrl == nil)
+    }
+
+    @Test func voiceSampleURLs() throws {
+        let json = #"{"relay_id":"rly_1","version":"0.3.0","agent_name":"A","agent_online":true,"push_provider":"apns","voices":[{"id":"ara"}],"voice_sample_url":"https://agentring.io/voices/{voice}-{lang}.mp3"}"#
+        let s = try ProtocolJSON.decoder.decode(Status.self, from: Data(json.utf8))
+        #expect(VoiceSamples.url(template: s.voiceSampleUrl, voice: "ara", lang: "es")?.absoluteString == "https://agentring.io/voices/ara-es.mp3")
+        #expect(VoiceSamples.url(template: "https://x.test/{voice}.mp3", voice: "rex", lang: "en")?.absoluteString == "https://x.test/rex.mp3")
+        #expect(VoiceSamples.url(template: nil, voice: "ara", lang: "en") == nil)
+        #expect(VoiceSamples.url(template: "http://x.test/{voice}.mp3", voice: "ara", lang: "en") == nil)
+        #expect(VoiceSamples.url(template: "https://x.test/sample.mp3", voice: "ara", lang: "en") == nil)
+        #expect(VoiceSamples.lang(preferredLocalizations: ["es"]) == "es")
+        #expect(VoiceSamples.lang(preferredLocalizations: ["es-MX", "en"]) == "es")
+        #expect(VoiceSamples.lang(preferredLocalizations: ["en"]) == "en")
+        #expect(VoiceSamples.lang(preferredLocalizations: ["fr"]) == "en")
+        #expect(VoiceSamples.lang(preferredLocalizations: []) == "en")
     }
 
     @Test func statusWithVoicesAndCallTime() throws {
