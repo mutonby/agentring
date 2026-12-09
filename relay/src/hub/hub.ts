@@ -27,6 +27,7 @@ import { ApnsProvider, type ApnsSender } from "../push/apns.js";
 import { FcmProvider } from "../push/fcm.js";
 import type { PushProvider } from "../push/push-provider.js";
 import { type Limits, UNLIMITED, usage } from "../quota.js";
+import { getVoice, offeredVoices, setVoice } from "../settings.js";
 import { createPairingToken, listDevices, revokeDevice } from "../routes/pairing.js";
 import { VERSION } from "../routes/system.js";
 import { Registry, type TenantRecord } from "./registry.js";
@@ -216,6 +217,8 @@ export class Hub {
       disabled: t.record.disabled,
       created_at: t.record.created_at,
       usage: usage(t.built.ctx.db),
+      voice: getVoice(t.built.ctx.db),
+      ...(offeredVoices(this.cfg) ? { voices: offeredVoices(this.cfg) } : {}),
     };
   }
 
@@ -226,7 +229,12 @@ export class Hub {
     return { tenant: this.view(t), api_key: apiKey };
   }
 
-  async update(t: Tenant, patch: { agent_name?: string; limits?: Partial<Limits>; disabled?: boolean }): Promise<void> {
+  async update(
+    t: Tenant,
+    patch: { agent_name?: string; limits?: Partial<Limits>; disabled?: boolean; voice?: string | null },
+  ): Promise<void> {
+    // First, so a bad voice changes nothing else.
+    if (patch.voice !== undefined) setVoice(t.built.ctx.db, patch.voice, offeredVoices(this.cfg));
     const limits = patch.limits ? { ...t.record.limits, ...patch.limits } : undefined;
     this.registry.update(t.record.tenant_id, { agent_name: patch.agent_name, limits, disabled: patch.disabled });
     t.record = this.registry.get(t.record.tenant_id)!;
@@ -429,7 +437,10 @@ export async function buildHub(cfg: Config, opts: HubOptions): Promise<{ app: Fa
       hub.view(await mustTenant(req.params.tid)),
     );
 
-    scope.patch<{ Params: { tid: string }; Body: { agent_name?: string; limits?: Partial<Limits>; disabled?: boolean } }>(
+    scope.patch<{
+      Params: { tid: string };
+      Body: { agent_name?: string; limits?: Partial<Limits>; disabled?: boolean; voice?: string | null };
+    }>(
       "/admin/v1/tenants/:tid",
       {
         schema: {
@@ -437,7 +448,12 @@ export async function buildHub(cfg: Config, opts: HubOptions): Promise<{ app: Fa
           body: {
             type: "object",
             additionalProperties: false,
-            properties: { agent_name: AGENT_NAME, limits: LIMITS_SCHEMA, disabled: { type: "boolean" } },
+            properties: {
+              agent_name: AGENT_NAME,
+              limits: LIMITS_SCHEMA,
+              disabled: { type: "boolean" },
+              voice: { type: ["string", "null"], maxLength: 40 },
+            },
           },
         },
       },

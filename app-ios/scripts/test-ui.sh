@@ -8,15 +8,16 @@ sim="${1:-iPhone 18 Pro}"; shift || true
 log="$(mktemp)"
 key="ak_ui_$(openssl rand -hex 12)"
 relay_data="$(mktemp -d)"
-DATA_DIR="$relay_data" PORT=18091 AGENTRING_API_KEY="$key" "$here/dev-relay.sh" >"$log" 2>&1 &
+DATA_DIR="$relay_data" PORT=18091 AGENTRING_API_KEY="$key" AGENTRING_VOICES="ara:female,rex:male,sal:neutral" "$here/dev-relay.sh" >"$log" 2>&1 &
 relay_pid=$!
 trap 'kill $relay_pid 2>/dev/null; pkill -P $relay_pid 2>/dev/null || true' EXIT
 for _ in $(seq 100); do grep -q "pairing code:" "$log" && break; sleep 0.2; done
 code="$(sed -n 's/^pairing code: //p' "$log")"
 [ -n "$code" ] || { cat "$log"; exit 1; }
 xcodegen generate >/dev/null
-xcrun simctl uninstall "$sim" dev.agentring.app 2>/dev/null || true
+# Boot first: uninstalling from a shut-down simulator fails silently and leaves the last run's pairing.
 xcrun simctl boot "$sim" 2>/dev/null || true
+xcrun simctl uninstall "$sim" dev.agentring.app 2>/dev/null || true
 xcrun simctl privacy "$sim" grant microphone dev.agentring.app 2>/dev/null || true
 
 # The agent that answers "Call agent": Grok voice AI when a key is around (like production),

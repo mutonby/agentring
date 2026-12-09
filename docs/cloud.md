@@ -60,6 +60,14 @@ current UTC calendar month. While a call is active, `GET /v1/calls/{call_id}` al
 `time_left_ms`, how long it can still last; the voice AI tells the user about 40 s before
 the cut (`Prompts.minutes_low`).
 
+### Voices and call time
+
+`AGENTRING_VOICES` on the relay (e.g. `ara:female,eve:female,leo:male,rex:male,sal:neutral`)
+lists the voices users may pick; they must be voices of the provider `mcp-http` uses. The
+phone sets the pick with `PATCH /v1/settings`, the control plane with the admin `PATCH`;
+`GET /v1/status` returns `voice` and `voices`, and `call_time` (`used_s`, `limit_s`,
+`resets_at`) on plans with a call-time limit, which the apps show as minutes left.
+
 ### Admin API
 
 `Authorization: Bearer {admin token}` (`AGENTRING_HUB_ADMIN_TOKEN_FILE`, or
@@ -71,14 +79,15 @@ plane on an internal network: requests that came through the public proxy
 ```
 Limits  = { max_devices: int|null, call_seconds_per_month: int|null, messages_per_day: int|null }
 Usage   = { month: "2026-11", call_seconds: int, calls: int, messages_today: int, devices: int }
-Tenant  = { tenant_id, base_url, agent_name, limits: Limits, disabled: bool, created_at: ms, usage: Usage }
+Tenant  = { tenant_id, base_url, agent_name, limits: Limits, disabled: bool, created_at: ms, usage: Usage,
+            voice: string|null, voices?: VoiceOption[] }   # voices: AGENTRING_VOICES, when set
 ```
 
 | Method & path | Body | Response |
 |---|---|---|
 | `POST /admin/v1/tenants` | `{agent_name?, limits?}` | `201 {tenant: Tenant, api_key}` — the key is shown only here and on rotation |
 | `GET /admin/v1/tenants/{tid}` | | `200 Tenant` |
-| `PATCH /admin/v1/tenants/{tid}` | `{agent_name?, limits?, disabled?}` (limits merge per field) | `200 Tenant` |
+| `PATCH /admin/v1/tenants/{tid}` | `{agent_name?, limits?, disabled?, voice?}` (limits merge per field; `voice`: one of `voices`, or null for the default) | `200 Tenant` |
 | `POST /admin/v1/tenants/{tid}/api-key` | | `200 {api_key}` (old key stops working at once) |
 | `DELETE /admin/v1/tenants/{tid}` | | `204` (data deleted) |
 | `POST /admin/v1/tenants/{tid}/pairing-tokens` | `{ttl_s?}` | `201 PairingToken` (same shape as `/v1/pairing-tokens`) |
@@ -117,7 +126,8 @@ deleting the tenant or restarting the relay revokes them.
   in `AGENTRING_RELAY_URL` with `GET /v1/status` (self-hosted).
 - **Voice:** `call` runs the voice AI on the server (provider and key from the server's
   environment, as for `agentring call --ai`; the call's `voice` picks `male`, `female` or one
-  of that provider's voices, and `caller_name` the name the phone shows), with a global cap on concurrent calls
+  of that provider's voices, and `caller_name` the name the phone shows; without `voice`, the
+  voice the user picked in the app or on the dashboard, from the relay's `GET /v1/status`), with a global cap on concurrent calls
   (`AGENTRING_MCP_MAX_CALLS`, default 4; over it the tool error is `busy`). The
   relay's own one-call-per-tenant rule still applies. `agents.yaml` is never used.
   A `call` requested with an agent token runs with a fresh agent token of its own (1 h,

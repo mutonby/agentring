@@ -174,4 +174,22 @@
     <string name="call_join_hint">Unirse a la llamada</string>
     <string name="car_not_paired">Primero vincula agentring en el móvil, cuando sea seguro hacerlo.</string>
     <string name="car_needs_mic">Primero permite el micrófono a agentring en el móvil, cuando sea seguro hacerlo.</string>
+
+    <!-- Minutos de llamada del mes en planes con límite (solo información). -->
+    <plurals name="call_minutes_left">
+        <item quantity="one">Te queda %1$d de %2$d minutos de llamada este mes</item>
+        <item quantity="many">Te quedan %1$d de %2$d minutos de llamada este mes</item>
+        <item quantity="other">Te quedan %1$d de %2$d minutos de llamada este mes</item>
+    </plurals>
+    <string name="call_minutes_none_left">No te quedan minutos de llamada este mes</string>
+    <string name="call_minutes_resets">Se renuevan el %1$s</string>
+
+    <!-- Voz con la que habla el agente en las llamadas. -->
+    <string name="settings_voice">Voz en las llamadas</string>
+    <string name="settings_voice_default">Predeterminada</string>
+    <string name="settings_voice_option">%1$s · %2$s</string>
+    <string name="voice_gender_female">femenina</string>
+    <string name="voice_gender_male">masculina</string>
+    <string name="voice_gender_neutral">neutra</string>
+    <string name="settings_voice_error">No se ha podido cambiar la voz. Inténtalo de nuevo.</string>
 </resources>

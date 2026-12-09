@@ -567,6 +567,8 @@ final class CallController: NSObject {
                 phase = nil
                 info = nil
             }
+            // The call's time now counts: show the minutes left this month (and agent presence).
+            await AppModel.shared.refresh()
         }
     }
 }

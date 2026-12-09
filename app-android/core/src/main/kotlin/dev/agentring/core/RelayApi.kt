@@ -3,6 +3,8 @@ package dev.agentring.core
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -56,6 +58,16 @@ class RelayApi(
     }
 
     fun status(): Status = call("GET", "/v1/status", null, Status.serializer())
+
+    /**
+     * Picks the voice the agent talks with on calls (`null` = the agent's default).
+     * Fails with 400 `invalid_request` when [voice] isn't one of [Status.voices].
+     */
+    fun updateSettings(voice: String?): Settings {
+        // ProtocolJson drops nulls, but the relay needs an explicit `"voice": null` to reset it.
+        val json = buildJsonObject { put("voice", voice) }
+        return call("PATCH", "/v1/settings", json.toString().toRequestBody(JSON), Settings.serializer())
+    }
 
     fun listMessages(after: String? = null, limit: Int = 200): MessagePage {
         val q = buildString {

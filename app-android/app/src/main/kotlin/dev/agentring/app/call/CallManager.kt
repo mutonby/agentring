@@ -675,6 +675,8 @@ class CallManager(private val context: Context) : TelecomBridge.Listener {
         CallService.stop()
         if (notifyMissed) CallNotifications.showMissed(context, info)
         _state.value = CallUi.Ended(info, messageRes)
+        // The call time left on the home screen changed (the WebSocket may be closed now).
+        Graph.connection.refreshStatusAfterCall()
         scope.launch {
             delay(ENDED_LINGER_MS)
             if (_state.value.let { it is CallUi.Ended && it.info.callId == info.callId }) _state.value = null

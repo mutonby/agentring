@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { buildHub, type Hub } from "../src/hub/hub.js";
 import type { FastifyInstance } from "fastify";
+import type { Config } from "../src/config.js";
 import { FakeLiveKit, FakePush, testConfig } from "./helpers.js";
 
 const ADMIN_TOKEN = "admin-token-0123456789-0123456789-abcdef";
@@ -18,10 +19,10 @@ let url: string;
 let livekit: FakeLiveKit;
 let push: FakePush;
 
-async function start(idleUnloadMs?: number) {
+async function start(idleUnloadMs?: number, over: Partial<Config> = {}) {
   livekit = new FakeLiveKit();
   push = new FakePush();
-  ({ app, hub } = await buildHub(testConfig({ dataDir: dir }), {
+  ({ app, hub } = await buildHub(testConfig({ dataDir: dir, ...over }), {
     adminToken: ADMIN_TOKEN,
     logger: false,
     livekit,
@@ -68,6 +69,48 @@ async function pair(tid: string, name = "Pixel") {
 }
 
 describe("hub mode", () => {
+  it("lets the phone and the admin API set the call voice, from the operator's list", async () => {
+    await app.close();
+    await start(undefined, { voices: [{ id: "ara", gender: "female" }, { id: "rex", gender: "male" }] });
+    const a = await createTenant({ call_seconds_per_month: 600 });
+    const dev = await pair(a.tid);
+    let s = await http("GET", `/t/${a.tid}/v1/status`, dev.headers);
+    expect(s.json.voice).toBeNull();
+    expect(s.json.voices).toEqual([{ id: "ara", gender: "female" }, { id: "rex", gender: "male" }]);
+    expect(s.json.call_time).toMatchObject({ used_s: 0, limit_s: 600 });
+    expect(new Date(s.json.call_time.resets_at).getUTCDate()).toBe(1);
+
+    expect((await http("PATCH", `/t/${a.tid}/v1/settings`, dev.headers, { voice: "rex" })).json).toEqual({ voice: "rex" });
+    expect((await http("GET", `/t/${a.tid}/v1/status`, a.auth)).json.voice).toBe("rex");
+    const bad = await http("PATCH", `/t/${a.tid}/v1/settings`, dev.headers, { voice: "eve" });
+    expect(bad.status).toBe(400);
+    // Only the phone sets it; the agent reads it.
+    expect((await http("PATCH", `/t/${a.tid}/v1/settings`, a.auth, { voice: "ara" })).status).toBe(403);
+
+    const p = await app.inject({ method: "PATCH", url: `/admin/v1/tenants/${a.tid}`, headers: ADMIN, payload: { voice: "ara" } });
+    expect(p.json().voice).toBe("ara");
+    expect(p.json().voices).toHaveLength(2);
+    expect((await http("GET", `/t/${a.tid}/v1/status`, dev.headers)).json.voice).toBe("ara");
+    const badAdmin = await app.inject({
+      method: "PATCH",
+      url: `/admin/v1/tenants/${a.tid}`,
+      headers: ADMIN,
+      payload: { voice: "eve", agent_name: "Nope" },
+    });
+    expect(badAdmin.statusCode).toBe(400);
+    expect((await app.inject({ method: "GET", url: `/admin/v1/tenants/${a.tid}`, headers: ADMIN })).json().agent_name).toBe("Claude");
+    await app.inject({ method: "PATCH", url: `/admin/v1/tenants/${a.tid}`, headers: ADMIN, payload: { voice: null } });
+    expect((await http("GET", `/t/${a.tid}/v1/status`, dev.headers)).json.voice).toBeNull();
+  });
+
+  it("has no call_time without a call-time limit, and no voices without a list", async () => {
+    const a = await createTenant();
+    const s = await http("GET", `/t/${a.tid}/v1/status`, a.auth);
+    expect(s.json.call_time).toBeUndefined();
+    expect(s.json.voices).toBeUndefined();
+    expect(s.json.voice).toBeNull();
+  });
+
   it("creates tenants whose base URL serves the normal relay API", async () => {
     const a = await createTenant();
     expect(a.tid).toMatch(/^tnt_[0-9A-Z]{26}$/);

@@ -30,6 +30,13 @@ export interface Config {
   };
   /** APNs for iPhones; only the app publisher's key can push to the App Store app (docs/ios.md). */
   apns?: ApnsConfig;
+  /** Voices the user may pick for calls (`AGENTRING_VOICES`); none = apps offer no choice. */
+  voices?: VoiceOption[];
+}
+
+export interface VoiceOption {
+  id: string;
+  gender?: "female" | "male" | "neutral";
 }
 
 export interface LiveKitConfig {
@@ -93,6 +100,27 @@ function ringTimeoutS(value: string): number {
     throw new Error(`AGENTRING_RING_TIMEOUT_S must be a whole number of seconds above 0 (got ${value})`);
   }
   return Number(value);
+}
+
+/**
+ * `AGENTRING_VOICES`: the voices users may pick for calls, comma-separated, each an id with
+ * an optional gender, e.g. `ara:female,rex:male,sal:neutral`. They must be voices of the
+ * voice provider the agents use (Grok here); the relay only stores the choice.
+ */
+export function parseVoices(value: string): VoiceOption[] {
+  const out: VoiceOption[] = [];
+  for (const item of value.split(",").map((s) => s.trim()).filter(Boolean)) {
+    const [id = "", gender, ...rest] = item.split(":").map((s) => s.trim());
+    if (!/^[A-Za-z0-9_-]{1,40}$/.test(id) || rest.length > 0) {
+      throw new Error(`AGENTRING_VOICES: bad voice ${JSON.stringify(item)} (use id or id:female|male|neutral)`);
+    }
+    if (gender !== undefined && gender !== "female" && gender !== "male" && gender !== "neutral") {
+      throw new Error(`AGENTRING_VOICES: gender of ${id} must be female, male or neutral`);
+    }
+    if (out.some((v) => v.id === id)) throw new Error(`AGENTRING_VOICES: ${id} is listed twice`);
+    out.push(gender ? { id, gender } : { id });
+  }
+  return out;
 }
 
 export function loadConfig(): Config {
@@ -173,6 +201,7 @@ export function loadConfig(): Config {
     fcm,
     apns,
     livekit,
+    voices: parseVoices(env("AGENTRING_VOICES", "")!),
   };
 }
 

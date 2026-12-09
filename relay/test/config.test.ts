@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { loadConfig } from "../src/config.js";
+import { loadConfig, parseVoices } from "../src/config.js";
 
 const saved = { ...process.env };
 afterEach(() => {
@@ -53,5 +53,15 @@ describe("ring timeout", () => {
       process.env.AGENTRING_RING_TIMEOUT_S = bad;
       expect(() => loadConfig(), bad).toThrow(/AGENTRING_RING_TIMEOUT_S/);
     }
+  });
+});
+
+describe("AGENTRING_VOICES", () => {
+  it("parses ids with optional genders and rejects bad lists", () => {
+    expect(parseVoices("ara:female, rex:male,sal")).toEqual([{ id: "ara", gender: "female" }, { id: "rex", gender: "male" }, { id: "sal" }]);
+    expect(parseVoices("")).toEqual([]);
+    expect(() => parseVoices("ara:robot")).toThrow(/gender/);
+    expect(() => parseVoices("a b")).toThrow(/bad voice/);
+    expect(() => parseVoices("ara,ara")).toThrow(/twice/);
   });
 });

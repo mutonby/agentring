@@ -138,6 +138,7 @@ private fun HomeScreen(pairing: Pairing) {
     val push by Graph.push.state.collectAsStateWithLifecycle()
     val revoked by Graph.pairing.revoked.collectAsStateWithLifecycle()
     val joinOffer by Graph.calls.joinOffer.collectAsStateWithLifecycle()
+    val status by Graph.connection.status.collectAsStateWithLifecycle()
     val colors = LocalStatusColors.current
 
     Column(
@@ -178,6 +179,8 @@ private fun HomeScreen(pairing: Pairing) {
                 CallAgentButton(pairing, relayConnected = relay == RelaySocket.State.CONNECTED, agentOnline = agent == true, revoked = revoked)
             }
         }
+
+        status?.callTime?.let { CallTimeCard(it) }
 
         if (!rememberCallsReady()) CallReadinessCard()
 
@@ -331,6 +334,7 @@ private fun StatusRow(label: String, value: String, color: Color, tag: String) {
 private fun SettingsScreen(pairing: Pairing) {
     val ctx = LocalContext.current
     var confirmUnpair by remember { mutableStateOf(false) }
+    val status by Graph.connection.status.collectAsStateWithLifecycle()
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -350,6 +354,7 @@ private fun SettingsScreen(pairing: Pairing) {
 
         SectionLabel(stringResource(R.string.settings_calls))
         CallReadinessCard(showHeader = false)
+        status?.let { VoiceSetting(it) }
         BrandCard {
             var useTelecom by remember { mutableStateOf(Graph.settings.useTelecom) }
             Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -182,4 +182,21 @@
     <!-- Android Auto: short, and only "on your phone" when it is safe (no task on the phone while driving). -->
     <string name="car_not_paired">Pair agentring on your phone first, when it\'s safe to do so.</string>
     <string name="car_needs_mic">Allow the microphone for agentring on your phone first, when it\'s safe to do so.</string>
+
+    <!-- Monthly call time on plans with a limit (information only). -->
+    <plurals name="call_minutes_left">
+        <item quantity="one">%1$d of %2$d call minutes left this month</item>
+        <item quantity="other">%1$d of %2$d call minutes left this month</item>
+    </plurals>
+    <string name="call_minutes_none_left">No call minutes left this month</string>
+    <string name="call_minutes_resets">Resets on %1$s</string>
+
+    <!-- Voice the agent talks with on calls. -->
+    <string name="settings_voice">Voice on calls</string>
+    <string name="settings_voice_default">Default</string>
+    <string name="settings_voice_option">%1$s · %2$s</string>
+    <string name="voice_gender_female">female</string>
+    <string name="voice_gender_male">male</string>
+    <string name="voice_gender_neutral">neutral</string>
+    <string name="settings_voice_error">Couldn\'t change the voice. Try again.</string>
 </resources>

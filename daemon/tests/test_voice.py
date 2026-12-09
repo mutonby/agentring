@@ -482,10 +482,17 @@ class _FakeBuilt:
 
 class _FakeClient:
     relay_url = "http://127.0.0.1:1"
+    user_voice: str | None = None
 
     def __init__(self):
         self.messages: list[tuple[str, str | None]] = []
         self.create_args: dict = {}
+
+    def status(self):
+        if self.user_voice == "unreachable":
+            from agentring.relay_client import RelayError
+            raise RelayError(503, "unavailable", "down")
+        return {"voice": self.user_voice}
 
     def create_call(self, reason, **kw):
         self.create_args = kw
@@ -496,7 +503,7 @@ class _FakeClient:
         return {"msg_id": "msg_1"}
 
 
-def _mcp_call(monkeypatch, tmp_path, call_kw=None, choice=None, **kw):
+def _mcp_call(monkeypatch, tmp_path, call_kw=None, choice=None, user_voice=None, **kw):
     """Runs the MCP `call` tool with the voice stack stubbed; returns (result, client, what it was given)."""
     from agentring.mcp_server import AgentringTools
     from agentring.store import Store
@@ -511,6 +518,7 @@ def _mcp_call(monkeypatch, tmp_path, call_kw=None, choice=None, **kw):
     monkeypatch.setattr(quick, "build_agent", fake_build)
     monkeypatch.setattr(providers, "resolve_voice", lambda: object() if choice is None else choice)
     client = _FakeClient()
+    client.user_voice = user_voice
     tools = AgentringTools(client, Store(tmp_path / "s.db"), agents_file=None, **kw)
     out = asyncio.run(tools.call("Deploy blocked", context="Need OK for the migration.", **(call_kw or {})))
     tools.store.close()
@@ -549,6 +557,18 @@ def test_mcp_call_picks_the_caller_name_and_voice(monkeypatch, tmp_path):
     # Left out: the server's name and voice.
     out, client, seen = _mcp_call(monkeypatch, tmp_path / "c", choice=grok, agent_name="Agent")
     assert client.create_args["agent_name"] == "Agent" and seen["choice"] is grok
+
+
+def test_mcp_call_uses_the_voice_the_user_picked(monkeypatch, tmp_path):
+    from agentring.voice.providers import PROVIDERS, VoiceChoice
+
+    grok = VoiceChoice(PROVIDERS["grok"], "k", "grok-voice-latest", None)
+    assert _mcp_call(monkeypatch, tmp_path / "a", choice=grok, user_voice="sal")[2]["choice"].voice == "sal"
+    # The agent's own `voice` wins over the user's pick.
+    assert _mcp_call(monkeypatch, tmp_path / "b", {"voice": "male"}, choice=grok, user_voice="sal")[2]["choice"].voice == "rex"
+    # Not a voice of this provider, or the relay can't say: the server's voice, and the call goes on.
+    assert _mcp_call(monkeypatch, tmp_path / "c", choice=grok, user_voice="Charon")[2]["choice"] is grok
+    assert _mcp_call(monkeypatch, tmp_path / "d", choice=grok, user_voice="unreachable")[2]["choice"] is grok
 
 
 def test_mcp_call_refuses_a_bad_caller_name_or_voice(monkeypatch, tmp_path):

@@ -38,6 +38,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Change the user's settings (the voice on calls).
+         * @description Phones only. `voice` is the voice the voice AI talks with on calls when the agent
+         *     doesn't ask for one; null = the agent's default. When `Status` lists `voices` (the
+         *     relay's operator offers a choice), it must be one of their ids. On a hosted relay the
+         *     control plane can set it too (admin API). Returns the settings after the change.
+         */
+        patch: operations["updateSettings"];
+        trace?: never;
+    };
     "/v1/pairing-tokens": {
         parameters: {
             query?: never;
@@ -522,6 +545,37 @@ export interface components {
             device_count?: number;
             /** @description The call currently ringing or active, if any. */
             active_call?: components["schemas"]["Call"] | null;
+            /**
+             * @description The voice the user picked for calls (`PATCH /v1/settings`); null = the agent's
+             *     default. Agents use it when a call doesn't ask for a voice.
+             */
+            voice?: components["schemas"]["VoiceId"] | null;
+            /**
+             * @description The voices the user can pick from, when the relay's operator lists them
+             *     (`AGENTRING_VOICES`). Missing = no choice offered: apps hide the picker.
+             */
+            voices?: components["schemas"]["VoiceOption"][];
+            call_time?: components["schemas"]["CallTime"];
+        };
+        VoiceId: string;
+        VoiceOption: {
+            id: components["schemas"]["VoiceId"];
+            /** @enum {string} */
+            gender?: "female" | "male" | "neutral";
+        };
+        Settings: {
+            voice: components["schemas"]["VoiceId"] | null;
+        };
+        /**
+         * @description This month's call time on a plan with a monthly call-time limit (hosted plans);
+         *     missing when calls are unlimited. Only answered time counts; the month is the UTC
+         *     calendar month.
+         */
+        CallTime: {
+            used_s: number;
+            limit_s: number;
+            /** @description Start of the next UTC month, when `used_s` goes back to 0. */
+            resets_at: components["schemas"]["Timestamp"];
         };
         /**
          * @example {
@@ -1012,6 +1066,33 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+        };
+    };
+    updateSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Settings"];
+            };
+        };
+        responses: {
+            /** @description The settings now in effect. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Settings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
         };
     };
     createPairingToken: {

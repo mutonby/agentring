@@ -55,6 +55,32 @@ paths:
               schema: { $ref: "#/components/schemas/Status" }
         "401": { $ref: "#/components/responses/Unauthorized" }
 
+  /v1/settings:
+    patch:
+      tags: [system]
+      operationId: updateSettings
+      summary: Change the user's settings (the voice on calls).
+      description: |
+        Phones only. `voice` is the voice the voice AI talks with on calls when the agent
+        doesn't ask for one; null = the agent's default. When `Status` lists `voices` (the
+        relay's operator offers a choice), it must be one of their ids. On a hosted relay the
+        control plane can set it too (admin API). Returns the settings after the change.
+      security: [{ deviceJwt: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Settings" }
+      responses:
+        "200":
+          description: The settings now in effect.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Settings" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
   /v1/pairing-tokens:
     post:
       tags: [pairing]
@@ -729,6 +755,52 @@ components:
           oneOf:
             - $ref: "#/components/schemas/Call"
             - type: "null"
+        voice:
+          description: |
+            The voice the user picked for calls (`PATCH /v1/settings`); null = the agent's
+            default. Agents use it when a call doesn't ask for a voice.
+          oneOf:
+            - $ref: "#/components/schemas/VoiceId"
+            - type: "null"
+        voices:
+          description: |
+            The voices the user can pick from, when the relay's operator lists them
+            (`AGENTRING_VOICES`). Missing = no choice offered: apps hide the picker.
+          type: array
+          items: { $ref: "#/components/schemas/VoiceOption" }
+        call_time:
+          $ref: "#/components/schemas/CallTime"
+    VoiceId:
+      type: string
+      pattern: "^[A-Za-z0-9_-]{1,40}$"
+    VoiceOption:
+      type: object
+      required: [id]
+      properties:
+        id: { $ref: "#/components/schemas/VoiceId" }
+        gender: { type: string, enum: [female, male, neutral] }
+    Settings:
+      type: object
+      additionalProperties: false
+      required: [voice]
+      properties:
+        voice:
+          oneOf:
+            - $ref: "#/components/schemas/VoiceId"
+            - type: "null"
+    CallTime:
+      description: |
+        This month's call time on a plan with a monthly call-time limit (hosted plans);
+        missing when calls are unlimited. Only answered time counts; the month is the UTC
+        calendar month.
+      type: object
+      required: [used_s, limit_s, resets_at]
+      properties:
+        used_s: { type: integer, minimum: 0 }
+        limit_s: { type: integer, minimum: 0 }
+        resets_at:
+          description: Start of the next UTC month, when `used_s` goes back to 0.
+          $ref: "#/components/schemas/Timestamp"
 
     # ---------- pairing / devices ----------
     PairingToken:

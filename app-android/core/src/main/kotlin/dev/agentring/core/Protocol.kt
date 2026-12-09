@@ -100,7 +100,42 @@ data class Status(
     @SerialName("push_provider") val pushProvider: String,
     /** The call currently ringing or active, if any. */
     @SerialName("active_call") val activeCall: Call? = null,
+    /** The voice the user picked for calls; null = the agent's default. */
+    val voice: String? = null,
+    /** Voices the user can pick from; null or empty = no choice offered (hide the picker). */
+    val voices: List<VoiceOption>? = null,
+    /** This month's call time; null on relays/plans without a monthly limit. */
+    @SerialName("call_time") val callTime: CallTime? = null,
 )
+
+@Serializable
+data class VoiceOption(
+    val id: String,
+    /** `female`, `male` or `neutral`; kept as a string so a new value doesn't break decoding. */
+    val gender: String? = null,
+)
+
+/** Body and response of `PATCH /v1/settings`. */
+@Serializable
+data class Settings(val voice: String? = null)
+
+@Serializable
+data class CallTime(
+    @SerialName("used_s") val usedS: Long,
+    @SerialName("limit_s") val limitS: Long,
+    /** Epoch ms of the start of the next UTC month, when [usedS] goes back to 0. */
+    @SerialName("resets_at") val resetsAt: Long,
+) {
+    /** Whole minutes left this month (rounded down, never negative). */
+    val minutesLeft: Long get() = maxOf(0L, limitS - usedS) / 60
+
+    /** Whole minutes in the monthly allowance. */
+    val minutesLimit: Long get() = maxOf(0L, limitS) / 60
+
+    /** Share of the allowance left, 0..1. */
+    val fractionLeft: Float
+        get() = if (limitS <= 0) 0f else (maxOf(0L, limitS - usedS).toFloat() / limitS).coerceIn(0f, 1f)
+}
 
 @Serializable
 data class Call(

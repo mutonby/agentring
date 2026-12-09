@@ -129,3 +129,12 @@
 "welcome_title" = "Tu agente de IA te puede llamar";
 "pair_body_cloud" = "Tres pasos rápidos en tu ordenador.";
 "pair_body_self" = "Tres pasos rápidos en el ordenador donde corre tu agente.";
+"call_minutes_left" = "%1$ld de %2$ld minutos de llamada disponibles este mes";
+"call_minutes_none" = "No te quedan minutos de llamada este mes";
+"call_minutes_resets" = "Se renuevan el %1$@";
+"voice_on_calls" = "Voz en las llamadas";
+"voice_default" = "Predeterminada";
+"voice_gender_female" = "femenina";
+"voice_gender_male" = "masculina";
+"voice_gender_neutral" = "neutra";
+"voice_change_failed" = "No se pudo cambiar la voz: %1$@";

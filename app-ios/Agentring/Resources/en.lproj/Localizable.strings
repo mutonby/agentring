@@ -129,3 +129,12 @@
 "welcome_title" = "Your AI agent can call you";
 "pair_body_cloud" = "Three quick steps on your computer.";
 "pair_body_self" = "Three quick steps on the computer that runs your agent.";
+"call_minutes_left" = "%1$ld of %2$ld call minutes left this month";
+"call_minutes_none" = "No call minutes left this month";
+"call_minutes_resets" = "Resets on %1$@";
+"voice_on_calls" = "Voice on calls";
+"voice_default" = "Default";
+"voice_gender_female" = "female";
+"voice_gender_male" = "male";
+"voice_gender_neutral" = "neutral";
+"voice_change_failed" = "Couldn't change the voice: %1$@";

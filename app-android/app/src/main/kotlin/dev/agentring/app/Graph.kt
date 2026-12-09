@@ -65,6 +65,7 @@ object Graph {
         pairing.save(p)
         messages.clear()
         calls.onActiveCall(null)
+        connection.clearStatus()
         connection.reconnect()
         appScope.launch(Dispatchers.IO) { push.ensureRegistered() }
         return p
@@ -77,6 +78,7 @@ object Graph {
         pairing.clear()
         messages.clear()
         calls.onActiveCall(null)
+        connection.clearStatus()
         push.reset()
     }
 }

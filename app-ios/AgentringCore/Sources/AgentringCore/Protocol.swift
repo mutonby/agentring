@@ -211,6 +211,12 @@ public struct Status: Codable, Sendable {
     public let pushProvider: String
     /// The call currently ringing or active, if any.
     public var activeCall: Call?
+    /// The voice the user picked for calls; nil = the agent's default.
+    public var voice: String?
+    /// The voices the user can pick from. Missing or empty = no choice offered (hide the picker).
+    public var voices: [VoiceOption]?
+    /// This month's call time on a plan with a monthly limit; nil = unlimited.
+    public var callTime: CallTime?
 
     enum CodingKeys: String, CodingKey {
         case relayId = "relay_id"
@@ -219,6 +225,61 @@ public struct Status: Codable, Sendable {
         case agentOnline = "agent_online"
         case pushProvider = "push_provider"
         case activeCall = "active_call"
+        case voice, voices
+        case callTime = "call_time"
+    }
+}
+
+public struct VoiceOption: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public let id: String
+    /// "female", "male" or "neutral"; nil when the operator didn't say (or a future value).
+    public var gender: String?
+
+    public init(id: String, gender: String? = nil) {
+        self.id = id
+        self.gender = gender
+    }
+}
+
+public struct CallTime: Codable, Equatable, Sendable {
+    public let usedS: Int
+    public let limitS: Int
+    /// Epoch ms: start of the next UTC month, when `usedS` goes back to 0.
+    public let resetsAt: Int64
+
+    public init(usedS: Int, limitS: Int, resetsAt: Int64) {
+        self.usedS = usedS
+        self.limitS = limitS
+        self.resetsAt = resetsAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case usedS = "used_s"
+        case limitS = "limit_s"
+        case resetsAt = "resets_at"
+    }
+
+    /// Whole minutes left this month (never negative).
+    public var minutesLeft: Int { max(0, limitS - usedS) / 60 }
+    /// The monthly limit in whole minutes.
+    public var limitMinutes: Int { max(0, limitS) / 60 }
+    /// Share of the month's time left, 0...1 (0 when the limit is 0).
+    public var fractionLeft: Double { limitS > 0 ? Double(max(0, limitS - usedS)) / Double(limitS) : 0 }
+    public var resetsAtDate: Date { Date(timeIntervalSince1970: Double(resetsAt) / 1000) }
+}
+
+/// `PATCH /v1/settings` body and response. `voice` is always encoded, null included
+/// (null = back to the agent's default).
+public struct RelaySettings: Codable, Equatable, Sendable {
+    public var voice: String?
+
+    public init(voice: String?) { self.voice = voice }
+
+    enum CodingKeys: String, CodingKey { case voice }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        if let voice { try c.encode(voice, forKey: .voice) } else { try c.encodeNil(forKey: .voice) }
     }
 }
 

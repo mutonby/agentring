@@ -27,6 +27,12 @@ final class AppModel {
 
     private(set) var connection: Connection = .offline
     private(set) var agentOnline: Bool?
+    /// This month's call time on plans with a monthly limit (`call_time` in /v1/status); nil = unlimited.
+    private(set) var callTime: CallTime?
+    /// Voices the user can pick for calls; empty = the relay offers no choice.
+    private(set) var voices: [VoiceOption] = []
+    /// The picked voice; nil = the agent's default.
+    private(set) var voice: String?
     var pushState: PushState = .unknown
     let messages = MessageStore()
 
@@ -88,6 +94,9 @@ final class AppModel {
         do {
             let status = try await api.status()
             agentOnline = status.agentOnline
+            callTime = status.callTime
+            voices = status.voices ?? []
+            if !savingVoice { voice = status.voice }
             CallController.shared.onActiveCall(status.activeCall)
             let page = try await api.listMessages(limit: 200)
             messages.merge(page.messages)
@@ -201,8 +210,36 @@ final class AppModel {
         onboarded = false
         SharedConfig.defaults.set(false, forKey: "onboarded")
         agentOnline = nil
+        callTime = nil
+        voices = []
+        voice = nil
         pushState = .unknown
         selectedTab = .home
+    }
+
+    // MARK: - settings
+
+    @ObservationIgnored private var savingVoice = false
+
+    /// Picks the voice for calls (nil = the agent's default). Returns a user-facing error,
+    /// having put the previous voice back, or nil on success.
+    func setVoice(_ newVoice: String?) async -> String? {
+        guard let api else { return L("call_agent_needs_relay") }
+        let previous = voice
+        voice = newVoice
+        savingVoice = true
+        defer { savingVoice = false }
+        do {
+            voice = try await api.updateSettings(voice: newVoice).voice
+            return nil
+        } catch let e as RelayError {
+            voice = previous
+            if e.isUnauthorized { onUnauthorized() }
+            return String(format: L("voice_change_failed"), e.message)
+        } catch {
+            voice = previous
+            return String(format: L("voice_change_failed"), error.localizedDescription)
+        }
     }
 
     // MARK: - messages

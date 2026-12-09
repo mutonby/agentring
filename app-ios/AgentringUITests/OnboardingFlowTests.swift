@@ -162,13 +162,39 @@ final class OnboardingFlowTests: XCTestCase {
         _ = try agent("POST", "/v1/calls/\(callId)/end")
         XCTAssertTrue(app.buttons["Join"].waitForNonExistence(timeout: 15), "Join offer stayed after the call ended")
 
+        // Voice on calls (test-ui.sh offers ara/rex/sal): picking one saves it on the relay.
+        // The simulator declined the group call's invite: its "ended" screen lingers over the tabs.
+        let picker = app.buttons["voicePicker"]
+        for _ in 0..<5 where !picker.exists {
+            app.tabBars.buttons["Settings"].tap()
+            _ = picker.waitForExistence(timeout: 3)
+        }
+        XCTAssertTrue(picker.exists, "no voice picker")
+        XCTAssertTrue(picker.label.contains("Default"), picker.label)
+        picker.tap()
+        let rex = app.buttons["Rex · male"]
+        XCTAssertTrue(rex.waitForExistence(timeout: 5), "voice not listed")
+        snap("13-voices")
+        rex.tap()
+        var voice: String?
+        for _ in 0..<20 where voice != "rex" {
+            voice = (try agent("GET", "/v1/status") as? [String: Any])?["voice"] as? String
+            if voice != "rex" { usleep(500_000) }
+        }
+        XCTAssertEqual(voice, "rex", "the relay didn't get the voice")
+        XCTAssertTrue(picker.label.contains("Rex"), picker.label)
+        snap("14-voice-picked")
+        // No monthly limit on a self-hosted relay: no call minutes shown.
+        app.tabBars.buttons["Home"].tap()
+        XCTAssertFalse(app.otherElements["callMinutes"].exists)
+
         // The agent revokes this phone: the app says so and offers to pair again.
         let devices = try XCTUnwrap(agent("GET", "/v1/devices") as? [String: Any])
         let me = try XCTUnwrap((devices["devices"] as? [[String: Any]])?.first { $0["platform"] as? String == "ios" })
         _ = try agent("DELETE", "/v1/devices/\(me["device_id"] as! String)")
         XCTAssertTrue(app.staticTexts["This phone was unpaired"].waitForExistence(timeout: 20), "revocation not shown")
         XCTAssertTrue(app.buttons["Pair again"].exists)
-        snap("13-revoked")
+        snap("15-revoked")
     }
 
     private func fetch(_ r: URLRequest) throws -> Any? {

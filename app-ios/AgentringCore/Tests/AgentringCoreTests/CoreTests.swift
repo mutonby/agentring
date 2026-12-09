@@ -48,6 +48,41 @@ func fixture(_ path: String) throws -> String {
         #expect(try !ProtocolJSON.decoder.decode(PairResponse.self, from: Data(fcm.utf8)).canPush)
     }
 
+    @Test func statusWithoutTheNewFieldsDecodes() throws {
+        let json = #"{"relay_id":"rly_1","version":"0.2.0","agent_name":"A","agent_online":true,"push_provider":"apns","active_call":null}"#
+        let s = try ProtocolJSON.decoder.decode(Status.self, from: Data(json.utf8))
+        #expect(s.agentOnline)
+        #expect(s.voice == nil)
+        #expect(s.voices == nil)
+        #expect(s.callTime == nil)
+    }
+
+    @Test func statusWithVoicesAndCallTime() throws {
+        let json = #"{"relay_id":"rly_1","version":"0.3.0","agent_name":"A","agent_online":false,"push_provider":"apns","active_call":null,"voice":"rex","voices":[{"id":"ara","gender":"female"},{"id":"rex","gender":"male"},{"id":"zed"}],"call_time":{"used_s":1075,"limit_s":3600,"resets_at":1798761600000}}"#
+        let s = try ProtocolJSON.decoder.decode(Status.self, from: Data(json.utf8))
+        #expect(s.voice == "rex")
+        #expect(s.voices == [VoiceOption(id: "ara", gender: "female"), VoiceOption(id: "rex", gender: "male"), VoiceOption(id: "zed")])
+        let t = try #require(s.callTime)
+        #expect(t.minutesLeft == 42) // floor((3600 - 1075) / 60)
+        #expect(t.limitMinutes == 60)
+        #expect(t.resetsAtDate == Date(timeIntervalSince1970: 1798761600))
+        let nullVoice = #"{"relay_id":"rly_1","version":"0.3.0","agent_name":"A","agent_online":true,"push_provider":"none","voice":null}"#
+        #expect(try ProtocolJSON.decoder.decode(Status.self, from: Data(nullVoice.utf8)).voice == nil)
+    }
+
+    @Test func callTimeNeverGoesNegative() {
+        let over = CallTime(usedS: 4000, limitS: 3600, resetsAt: 0)
+        #expect(over.minutesLeft == 0)
+        #expect(over.fractionLeft == 0)
+        #expect(CallTime(usedS: 0, limitS: 0, resetsAt: 0).fractionLeft == 0)
+        #expect(CallTime(usedS: 59, limitS: 3600, resetsAt: 0).minutesLeft == 59)
+    }
+
+    @Test func settingsEncodeAnExplicitNull() throws {
+        #expect(String(decoding: try ProtocolJSON.encoder.encode(RelaySettings(voice: nil)), as: UTF8.self) == #"{"voice":null}"#)
+        #expect(String(decoding: try ProtocolJSON.encoder.encode(RelaySettings(voice: "eve")), as: UTF8.self) == #"{"voice":"eve"}"#)
+    }
+
     @Test func pairRequestEncodesIosFields() throws {
         let req = PairRequest(pairingToken: "pt_x", deviceName: "iPhone", appVersion: "0.1.0", apnsToken: "ab", voipToken: "cd", apnsEnv: .sandbox)
         let obj = try JSONSerialization.jsonObject(with: ProtocolJSON.encoder.encode(req)) as! [String: Any]
@@ -195,6 +230,26 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
         #expect(StubProtocol.seen[0].value(forHTTPHeaderField: "Authorization") == "Bearer jwt_1")
         #expect(StubProtocol.seen[1].url?.path == "/t/tnt_1/v1/calls/call_1/ringing")
         #expect(StubProtocol.seen[1].httpMethod == "POST")
+    }
+
+    @Test func updateSettingsPatchesTheVoice() async throws {
+        let a = api()
+        StubProtocol.handler = { _ in (200, #"{"voice":"rex"}"#) }
+        let r = try await a.updateSettings(voice: "rex")
+        #expect(r.voice == "rex")
+        StubProtocol.handler = { _ in (200, #"{"voice":null}"#) }
+        #expect(try await a.updateSettings(voice: nil).voice == nil)
+        let req = StubProtocol.seen[1]
+        #expect(req.httpMethod == "PATCH")
+        #expect(req.url?.absoluteString == "https://relay.test/t/tnt_1/v1/settings")
+        #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer jwt_1")
+        #expect(req.value(forHTTPHeaderField: "Content-Type") == "application/json")
+        #expect(String(decoding: req.httpBody ?? Data(), as: UTF8.self) == #"{"voice":null}"#)
+
+        StubProtocol.handler = { _ in (400, #"{"error":{"code":"invalid_request","message":"Unknown voice"}}"#) }
+        await #expect(throws: RelayError(status: 400, code: "invalid_request", message: "Unknown voice")) {
+            try await a.updateSettings(voice: "nope")
+        }
     }
 
     @Test func webSocketURL() throws {

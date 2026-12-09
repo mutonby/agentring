@@ -86,6 +86,9 @@ struct HomeView: View {
                     if let callError {
                         Text(callError).font(.subheadline).foregroundStyle(Brand.danger)
                     }
+                    if let callTime = model.callTime {
+                        CallMinutesView(time: callTime)
+                    }
                 }
                 Card {
                     Text(L("connection")).font(.headline)
@@ -132,6 +135,35 @@ struct HomeView: View {
         case .unknown: L("unknown")
         case .error(let e): String(format: L("push_error"), e)
         }
+    }
+}
+
+/// This month's call minutes on plans with a limit. Information only: never a link or
+/// wording about getting more (App Store guideline 3.1.1).
+struct CallMinutesView: View {
+    let time: CallTime
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(time.minutesLeft > 0
+                 ? String(format: L("call_minutes_left"), time.minutesLeft, time.limitMinutes)
+                 : L("call_minutes_none"))
+                .font(.subheadline)
+            ProgressView(value: time.fractionLeft)
+                .tint(time.minutesLeft > 0 ? Brand.primary : Brand.danger)
+            Text(String(format: L("call_minutes_resets"), resetDay))
+                .font(.caption).foregroundStyle(Brand.secondaryText)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("callMinutes")
+    }
+
+    /// The day the minutes come back. The relay's month is the UTC calendar month, so the
+    /// day is shown in UTC ("1 Jan"), not the local day the reset instant falls on.
+    private var resetDay: String {
+        var style = Date.FormatStyle.dateTime.day().month(.abbreviated)
+        style.timeZone = TimeZone(identifier: "UTC") ?? .current
+        return time.resetsAtDate.formatted(style)
     }
 }
 
@@ -257,6 +289,8 @@ struct Bubble: View {
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var confirmUnpair = false
+    @State private var savingVoice = false
+    @State private var voiceError: String?
 
     var body: some View {
         List {
@@ -265,6 +299,20 @@ struct SettingsView: View {
                 LabeledContent(L("settings_agent"), value: model.agentName)
                 LabeledContent(L("settings_device"), value: model.pairing?.deviceId ?? "")
                     .textSelection(.enabled)
+            }
+            if !model.voices.isEmpty {
+                Section {
+                    Picker(L("voice_on_calls"), selection: voiceSelection) {
+                        Text(L("voice_default")).tag(String?.none)
+                        ForEach(voiceRows) { v in
+                            Text(Self.label(v)).tag(Optional(v.id))
+                        }
+                    }
+                    .disabled(savingVoice)
+                    .accessibilityIdentifier("voicePicker")
+                } footer: {
+                    if let voiceError { Text(voiceError).foregroundStyle(Brand.danger) }
+                }
             }
             Section {
                 Button(L("test_notification")) { model.sendTestNotification() }
@@ -277,9 +325,48 @@ struct SettingsView: View {
             }
         }
         .navigationTitle(L("tab_settings"))
+        .refreshable { await model.refresh() }
         .confirmationDialog(String(format: L("unpair_confirm"), model.pairing?.deviceId ?? ""), isPresented: $confirmUnpair, titleVisibility: .visible) {
             Button(L("unpair"), role: .destructive) { model.unpair() }
             Button(L("cancel"), role: .cancel) {}
+        }
+    }
+}
+
+extension SettingsView {
+    /// Selecting a voice saves it on the relay; on failure the model puts the old one back.
+    private var voiceSelection: Binding<String?> {
+        Binding(
+            get: { model.voice },
+            set: { newVoice in
+                guard newVoice != model.voice else { return }
+                savingVoice = true
+                voiceError = nil
+                Task {
+                    voiceError = await model.setVoice(newVoice)
+                    savingVoice = false
+                }
+            }
+        )
+    }
+
+    /// The offered voices, plus the current one if the relay no longer lists it (so the
+    /// picker always shows what is in effect).
+    private var voiceRows: [VoiceOption] {
+        if let v = model.voice, !model.voices.contains(where: { $0.id == v }) {
+            return model.voices + [VoiceOption(id: v)]
+        }
+        return model.voices
+    }
+
+    /// "Ara · female", or just "Ara" when the gender is unknown.
+    static func label(_ v: VoiceOption) -> String {
+        let name = v.id.prefix(1).uppercased() + v.id.dropFirst()
+        switch v.gender {
+        case "female": return name + " · " + L("voice_gender_female")
+        case "male": return name + " · " + L("voice_gender_male")
+        case "neutral": return name + " · " + L("voice_gender_neutral")
+        default: return name
         }
     }
 }

@@ -225,6 +225,79 @@ class CoreTest {
     }
 
     @Test
+    fun `status without voice or call time fields decodes to empty`() {
+        val s = ProtocolJson.decodeFromString(
+            Status.serializer(),
+            """{"relay_id":"rly_1","version":"0.1.0","agent_name":"Claude","agent_online":false,"push_provider":"fcm"}""",
+        )
+        assertNull(s.voice)
+        assertNull(s.voices)
+        assertNull(s.callTime)
+    }
+
+    @Test
+    fun `status with voices and call time decodes`() {
+        val s = ProtocolJson.decodeFromString(
+            Status.serializer(),
+            """{"relay_id":"rly_1","version":"0.3.0","agent_name":"Claude","agent_online":true,"push_provider":"fcm",
+               "voice":"rex","voices":[{"id":"ara","gender":"female"},{"id":"rex","gender":"male"},{"id":"sal"},
+               {"id":"zed","gender":"other","extra":1}],
+               "call_time":{"used_s":1075,"limit_s":3600,"resets_at":1798761600000}}""",
+        )
+        assertEquals("rex", s.voice)
+        val voices = s.voices!!
+        assertEquals(listOf("ara", "rex", "sal", "zed"), voices.map { it.id })
+        assertEquals("female", voices[0].gender)
+        assertNull(voices[2].gender)
+        assertEquals("other", voices[3].gender)
+        val t = s.callTime!!
+        assertEquals(1798761600000L, t.resetsAt)
+        assertEquals(42L, t.minutesLeft) // (3600 - 1075) / 60 = 42.08, rounded down
+        assertEquals(60L, t.minutesLimit)
+
+        assertEquals(0L, CallTime(usedS = 3700, limitS = 3600, resetsAt = 0).minutesLeft)
+        assertEquals(0f, CallTime(usedS = 3700, limitS = 3600, resetsAt = 0).fractionLeft)
+        assertEquals(0L, CallTime(usedS = 0, limitS = 59, resetsAt = 0).minutesLeft)
+        assertEquals(0f, CallTime(usedS = 0, limitS = 0, resetsAt = 0).fractionLeft)
+        assertEquals(1f, CallTime(usedS = 0, limitS = 600, resetsAt = 0).fractionLeft)
+
+        val nullVoice = ProtocolJson.decodeFromString(
+            Status.serializer(),
+            """{"relay_id":"rly_1","version":"0.3.0","agent_name":"Claude","agent_online":true,"push_provider":"fcm","voice":null,"voices":[]}""",
+        )
+        assertNull(nullVoice.voice)
+        assertTrue(nullVoice.voices!!.isEmpty())
+    }
+
+    @Test
+    fun `update settings sends the voice, null included`() {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"voice":"rex"}"""))
+            server.enqueue(MockResponse().setBody("""{"voice":null}"""))
+            server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"code":"invalid_request","message":"Unknown voice"}}"""))
+
+            val api = RelayApi(server.url("/").toString(), "jwt")
+            assertEquals("rex", api.updateSettings("rex").voice)
+            val r1 = server.takeRequest()
+            assertEquals("PATCH", r1.method)
+            assertEquals("/v1/settings", r1.path)
+            assertEquals("Bearer jwt", r1.getHeader("Authorization"))
+            assertEquals("""{"voice":"rex"}""", r1.body.readUtf8())
+
+            assertNull(api.updateSettings(null).voice)
+            assertEquals("""{"voice":null}""", server.takeRequest().body.readUtf8())
+
+            try {
+                api.updateSettings("nope")
+                fail("expected 400")
+            } catch (e: RelayException) {
+                assertEquals(400, e.status)
+                assertEquals("invalid_request", e.code)
+            }
+        }
+    }
+
+    @Test
     fun `create call to the agent`() {
         MockWebServer().use { server ->
             server.enqueue(

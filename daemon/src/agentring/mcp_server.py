@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import httpx
+
 from . import __version__
 from .config import Settings, home_dir
 from .relay_client import RelayClient, RelayError
@@ -79,7 +81,8 @@ TOOLS: list[dict[str, Any]] = [
             "caller_name": {"type": "string", "maxLength": CALLER_NAME_MAX,
                             "description": "Caller name the phone shows, e.g. \"Claude Code\" (default: the server's)."},
             "voice": {"type": "string", "description": ("The voice AI's voice: \"male\", \"female\" or one of the "
-                                                         "voice provider's voice names (default: the server's).")},
+                                                         "voice provider's voice names (default: the one the user picked in the app, "
+                                                         "else the server's).")},
         }, "required": ["reason"]},
     },
     {
@@ -248,6 +251,16 @@ class AgentringTools:
                 return {"replies": replies}
             await asyncio.sleep(self.poll_s)
 
+    async def _user_voice(self) -> str | None:
+        """The relay's `voice` (the user's pick); None when unset or the relay can't say."""
+        try:
+            st = await asyncio.to_thread(self.client.status)
+        except (RelayError, httpx.HTTPError) as e:
+            log.warning("could not read the user's voice: %s", e)
+            return None
+        v = st.get("voice") if isinstance(st, dict) else None
+        return v if isinstance(v, str) and v else None
+
     async def call(self, reason: str, context: str | None = None, urgent: bool = False,
                    caller_name: str | None = None, voice: str | None = None) -> dict[str, Any]:
         try:
@@ -273,6 +286,14 @@ class AgentringTools:
                 choice = replace(choice, voice=pick_voice(choice.provider, voice))
         except VoiceConfigError as e:
             raise ToolError(f"calls: {e}") from None
+        if voice is None:  # the voice the user picked in the app or on the dashboard, if any
+            picked = await self._user_voice()
+            if picked:
+                try:
+                    choice = replace(choice, voice=pick_voice(choice.provider, picked))
+                except VoiceConfigError:
+                    log.warning("the user's voice %r is not one of %s's; using the default", picked,
+                                choice.provider.label)
         agents = None
         if self.agents_file is not None and self.agents_file.exists():
             try:

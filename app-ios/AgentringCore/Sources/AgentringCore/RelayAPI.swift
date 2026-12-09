@@ -62,6 +62,13 @@ public struct RelayAPI: Sendable {
 
     public func status() async throws -> Status { try await call("GET", "/v1/status") }
 
+    /// Picks the voice for calls (nil = the agent's default). 400 `invalid_request` when it
+    /// isn't one of `Status.voices`. Returns the settings now in effect.
+    @discardableResult
+    public func updateSettings(voice: String?) async throws -> RelaySettings {
+        try await call("PATCH", "/v1/settings", body: RelaySettings(voice: voice))
+    }
+
     public func listMessages(after: String? = nil, limit: Int = 200) async throws -> MessagePage {
         var path = "/v1/messages?limit=\(limit)"
         if let after { path += "&after=\(after)" }
