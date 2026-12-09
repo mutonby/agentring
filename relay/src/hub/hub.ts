@@ -219,6 +219,7 @@ export class Hub {
       usage: usage(t.built.ctx.db),
       voice: getVoice(t.built.ctx.db),
       ...(offeredVoices(this.cfg) ? { voices: offeredVoices(this.cfg) } : {}),
+      ...(offeredVoices(this.cfg) && this.cfg.voiceSampleUrl ? { voice_sample_url: this.cfg.voiceSampleUrl } : {}),
     };
   }
 

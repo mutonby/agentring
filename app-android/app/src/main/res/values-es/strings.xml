@@ -192,4 +192,7 @@
     <string name="voice_gender_male">masculina</string>
     <string name="voice_gender_neutral">neutra</string>
     <string name="settings_voice_error">No se ha podido cambiar la voz. Inténtalo de nuevo.</string>
+    <string name="voice_sample_play">Escuchar a %1$s</string>
+    <string name="voice_sample_stop">Dejar de escuchar a %1$s</string>
+    <string name="voice_sample_error">No se ha podido reproducir la muestra</string>
 </resources>

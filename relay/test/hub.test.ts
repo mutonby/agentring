@@ -71,12 +71,16 @@ async function pair(tid: string, name = "Pixel") {
 describe("hub mode", () => {
   it("lets the phone and the admin API set the call voice, from the operator's list", async () => {
     await app.close();
-    await start(undefined, { voices: [{ id: "ara", gender: "female" }, { id: "rex", gender: "male" }] });
+    await start(undefined, {
+      voices: [{ id: "ara", gender: "female" }, { id: "rex", gender: "male" }],
+      voiceSampleUrl: "https://cloud.test/voices/{voice}-{lang}.mp3",
+    });
     const a = await createTenant({ call_seconds_per_month: 600 });
     const dev = await pair(a.tid);
     let s = await http("GET", `/t/${a.tid}/v1/status`, dev.headers);
     expect(s.json.voice).toBeNull();
     expect(s.json.voices).toEqual([{ id: "ara", gender: "female" }, { id: "rex", gender: "male" }]);
+    expect(s.json.voice_sample_url).toBe("https://cloud.test/voices/{voice}-{lang}.mp3");
     expect(s.json.call_time).toMatchObject({ used_s: 0, limit_s: 600 });
     expect(new Date(s.json.call_time.resets_at).getUTCDate()).toBe(1);
 
@@ -108,6 +112,7 @@ describe("hub mode", () => {
     const s = await http("GET", `/t/${a.tid}/v1/status`, a.auth);
     expect(s.json.call_time).toBeUndefined();
     expect(s.json.voices).toBeUndefined();
+    expect(s.json.voice_sample_url).toBeUndefined();
     expect(s.json.voice).toBeNull();
   });
 

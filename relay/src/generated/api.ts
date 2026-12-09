@@ -555,6 +555,13 @@ export interface components {
              *     (`AGENTRING_VOICES`). Missing = no choice offered: apps hide the picker.
              */
             voices?: components["schemas"]["VoiceOption"][];
+            /**
+             * @description Where to hear each voice of `voices` (`AGENTRING_VOICE_SAMPLE_URL`): a URL template
+             *     with `{voice}` (a voice id) and `{lang}` (`en` or `es`; apps use their own language,
+             *     else `en`). Missing = no samples.
+             * @example https://agentring.io/voices/{voice}-{lang}.mp3
+             */
+            voice_sample_url?: string;
             call_time?: components["schemas"]["CallTime"];
         };
         VoiceId: string;

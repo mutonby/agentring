@@ -199,4 +199,7 @@
     <string name="voice_gender_male">male</string>
     <string name="voice_gender_neutral">neutral</string>
     <string name="settings_voice_error">Couldn\'t change the voice. Try again.</string>
+    <string name="voice_sample_play">Listen to %1$s</string>
+    <string name="voice_sample_stop">Stop listening to %1$s</string>
+    <string name="voice_sample_error">Couldn\'t play the sample</string>
 </resources>

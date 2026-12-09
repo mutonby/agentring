@@ -32,6 +32,8 @@ export interface Config {
   apns?: ApnsConfig;
   /** Voices the user may pick for calls (`AGENTRING_VOICES`); none = apps offer no choice. */
   voices?: VoiceOption[];
+  /** URL template of voice samples, with `{voice}` and `{lang}` (`AGENTRING_VOICE_SAMPLE_URL`). */
+  voiceSampleUrl?: string;
 }
 
 export interface VoiceOption {
@@ -123,6 +125,14 @@ export function parseVoices(value: string): VoiceOption[] {
   return out;
 }
 
+export function voiceSampleUrl(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  if (!value.startsWith("https://") || !value.includes("{voice}")) {
+    throw new Error("AGENTRING_VOICE_SAMPLE_URL must be an https:// URL with {voice} (and optionally {lang})");
+  }
+  return value;
+}
+
 export function loadConfig(): Config {
   const dataDir = env("AGENTRING_DATA_DIR", "./data")!;
   const port = Number(env("PORT", "8080"));
@@ -202,6 +212,7 @@ export function loadConfig(): Config {
     apns,
     livekit,
     voices: parseVoices(env("AGENTRING_VOICES", "")!),
+    voiceSampleUrl: voiceSampleUrl(env("AGENTRING_VOICE_SAMPLE_URL")),
   };
 }
 

@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { loadConfig, parseVoices } from "../src/config.js";
+import { loadConfig, parseVoices, voiceSampleUrl } from "../src/config.js";
 
 const saved = { ...process.env };
 afterEach(() => {
@@ -63,5 +63,14 @@ describe("AGENTRING_VOICES", () => {
     expect(() => parseVoices("ara:robot")).toThrow(/gender/);
     expect(() => parseVoices("a b")).toThrow(/bad voice/);
     expect(() => parseVoices("ara,ara")).toThrow(/twice/);
+  });
+});
+
+describe("AGENTRING_VOICE_SAMPLE_URL", () => {
+  it("must be an https template with {voice}", () => {
+    expect(voiceSampleUrl(undefined)).toBeUndefined();
+    expect(voiceSampleUrl("https://x.test/{voice}-{lang}.mp3")).toBe("https://x.test/{voice}-{lang}.mp3");
+    expect(() => voiceSampleUrl("http://x.test/{voice}.mp3")).toThrow();
+    expect(() => voiceSampleUrl("https://x.test/a.mp3")).toThrow();
   });
 });

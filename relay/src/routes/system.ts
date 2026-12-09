@@ -27,7 +27,10 @@ export function systemRoutes(app: FastifyInstance, ctx: Ctx): void {
     };
     body.voice = getVoice(ctx.db);
     const voices = offeredVoices(ctx.cfg);
-    if (voices) body.voices = voices;
+    if (voices) {
+      body.voices = voices;
+      if (ctx.cfg.voiceSampleUrl) body.voice_sample_url = ctx.cfg.voiceSampleUrl;
+    }
     const limit = ctx.limits().call_seconds_per_month;
     if (limit !== null) {
       const now = Date.now();

@@ -15,12 +15,15 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -39,6 +43,7 @@ import dev.agentring.app.R
 import dev.agentring.core.CallTime
 import dev.agentring.core.Status
 import dev.agentring.core.VoiceOption
+import dev.agentring.core.VoiceSamples
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -138,14 +143,21 @@ fun VoiceSetting(status: Status) {
     }
 
     if (choosing) {
+        val lang = VoiceSamples.lang(LocalConfiguration.current.locales[0]?.language)
+        // Lives as long as the dialog: closing it or leaving the screen releases the player.
+        val player = remember { VoiceSamplePlayer { Toast.makeText(ctx, R.string.voice_sample_error, Toast.LENGTH_SHORT).show() } }
+        DisposableEffect(player) { onDispose { player.release() } }
         AlertDialog(
             onDismissRequest = { choosing = false },
             title = { Text(stringResource(R.string.settings_voice)) },
             text = {
                 Column(Modifier.selectableGroup().verticalScroll(rememberScrollState())) {
-                    VoiceRow(stringResource(R.string.settings_voice_default), current == null, "voice_option_default") { select(null) }
+                    VoiceRow(stringResource(R.string.settings_voice_default), current == null, "voice_option_default", onClick = { select(null) })
                     for (v in voices) {
-                        VoiceRow(voiceLabel(v), current == v.id, "voice_option_${v.id}") { select(v.id) }
+                        val url = VoiceSamples.sampleUrl(status.voiceSampleUrl, v.id, lang)
+                        VoiceRow(voiceLabel(v), current == v.id, "voice_option_${v.id}", onClick = { select(v.id) }) {
+                            if (url != null) SampleButton(v.id, player.playing == v.id) { player.toggle(v.id, url) }
+                        }
                     }
                 }
             },
@@ -155,7 +167,13 @@ fun VoiceSetting(status: Status) {
 }
 
 @Composable
-private fun VoiceRow(label: String, selected: Boolean, tag: String, onClick: () -> Unit) {
+private fun VoiceRow(
+    label: String,
+    selected: Boolean,
+    tag: String,
+    onClick: () -> Unit,
+    trailing: @Composable () -> Unit = {},
+) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -166,7 +184,21 @@ private fun VoiceRow(label: String, selected: Boolean, tag: String, onClick: () 
             .testTag(tag),
     ) {
         RadioButton(selected = selected, onClick = null)
-        Text(label, style = MaterialTheme.typography.bodyLarge)
+        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        trailing()
+    }
+}
+
+/** Play / stop a voice's sample; separate from the row, so tapping it doesn't pick the voice. */
+@Composable
+private fun SampleButton(voiceId: String, playing: Boolean, onClick: () -> Unit) {
+    val name = voiceId.replaceFirstChar { it.titlecase(Locale.ROOT) }
+    IconButton(onClick = onClick, modifier = Modifier.testTag("voice_sample_$voiceId")) {
+        Icon(
+            painterResource(if (playing) R.drawable.ic_stop else R.drawable.ic_play),
+            stringResource(if (playing) R.string.voice_sample_stop else R.string.voice_sample_play, name),
+            tint = MaterialTheme.colorScheme.primary,
+        )
     }
 }
 

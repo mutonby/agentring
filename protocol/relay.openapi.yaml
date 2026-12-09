@@ -768,6 +768,13 @@ components:
             (`AGENTRING_VOICES`). Missing = no choice offered: apps hide the picker.
           type: array
           items: { $ref: "#/components/schemas/VoiceOption" }
+        voice_sample_url:
+          description: |
+            Where to hear each voice of `voices` (`AGENTRING_VOICE_SAMPLE_URL`): a URL template
+            with `{voice}` (a voice id) and `{lang}` (`en` or `es`; apps use their own language,
+            else `en`). Missing = no samples.
+          type: string
+          examples: ["https://agentring.io/voices/{voice}-{lang}.mp3"]
         call_time:
           $ref: "#/components/schemas/CallTime"
     VoiceId:

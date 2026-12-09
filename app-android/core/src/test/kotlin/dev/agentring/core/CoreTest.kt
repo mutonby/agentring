@@ -270,6 +270,25 @@ class CoreTest {
     }
 
     @Test
+    fun `voice sample url template`() {
+        val s = ProtocolJson.decodeFromString(
+            Status.serializer(),
+            """{"relay_id":"rly_1","version":"0.3.0","agent_name":"Claude","agent_online":true,"push_provider":"fcm",
+               "voices":[{"id":"ara","gender":"female"}],"voice_sample_url":"https://agentring.io/voices/{voice}-{lang}.mp3"}""",
+        )
+        val t = s.voiceSampleUrl
+        assertEquals("https://agentring.io/voices/ara-es.mp3", VoiceSamples.sampleUrl(t, "ara", "es"))
+        assertEquals("https://agentring.io/voices/rex-en.mp3", VoiceSamples.sampleUrl(t, "rex", VoiceSamples.lang("fr")))
+        assertEquals("es", VoiceSamples.lang("es"))
+        assertEquals("en", VoiceSamples.lang(null))
+        assertEquals("http://192.168.1.5/v/ara.mp3", VoiceSamples.sampleUrl("http://192.168.1.5/v/{voice}.mp3", "ara", "en"))
+        assertNull(VoiceSamples.sampleUrl(null, "ara", "en"))
+        assertNull(VoiceSamples.sampleUrl("", "ara", "en"))
+        assertNull(VoiceSamples.sampleUrl("http://example.com/{voice}.mp3", "ara", "en"))
+        assertNull(VoiceSamples.sampleUrl("file:///sdcard/{voice}.mp3", "ara", "en"))
+    }
+
+    @Test
     fun `update settings sends the voice, null included`() {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody("""{"voice":"rex"}"""))

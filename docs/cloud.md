@@ -67,6 +67,9 @@ lists the voices users may pick; they must be voices of the provider `mcp-http` 
 phone sets the pick with `PATCH /v1/settings`, the control plane with the admin `PATCH`;
 `GET /v1/status` returns `voice` and `voices`, and `call_time` (`used_s`, `limit_s`,
 `resets_at`) on plans with a call-time limit, which the apps show as minutes left.
+`AGENTRING_VOICE_SAMPLE_URL` (an https URL template with `{voice}` and `{lang}`, `en` or
+`es`) adds `voice_sample_url`, so the dashboard and the apps can play each voice. The
+hosted samples are mp3 files from xAI's text-to-speech API, served by the control plane.
 
 ### Admin API
 

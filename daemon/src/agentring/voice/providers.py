@@ -82,7 +82,11 @@ PROVIDERS = {p.name: p for p in (
              voices=("alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"),
              male="cedar", female="marin"),
     Provider("grok", "Grok Voice", "XAI_API_KEY", "grok-voice-latest", None,
-             voices=("ara", "eve", "leo", "rex", "sal"), male="rex", female="ara"),
+             # GET https://api.x.ai/v1/tts/voices (2026-12-09): the same roster works in the Voice Agent API.
+             voices=("altair", "ara", "atlas", "aurora", "carina", "castor", "celeste", "cosmo", "eve",
+                     "helios", "helix", "iris", "kepler", "leo", "liora", "lumen", "luna", "lux", "naksh",
+                     "orion", "perseus", "rex", "rigel", "sal", "sirius", "ursa", "zagan", "zenith"),
+             male="rex", female="ara"),
     Provider("phonic", "Phonic", "PHONIC_API_KEY", "phonic-1", None),
     Provider("local", "Local (OpenAI Realtime compatible)", "AGENTRING_VOICE_KEY", "local", None,
              takes_language=False, key_required=False, default_url="ws://127.0.0.1:8765/v1/realtime"),

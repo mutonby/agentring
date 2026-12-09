@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.net.URLEncoder
 
 /**
  * Kotlin mirror of protocol/relay.openapi.yaml. Kept honest by
@@ -104,6 +105,8 @@ data class Status(
     val voice: String? = null,
     /** Voices the user can pick from; null or empty = no choice offered (hide the picker). */
     val voices: List<VoiceOption>? = null,
+    /** URL template to hear each voice (`{voice}`, `{lang}`); see [VoiceSamples.sampleUrl]. Null = no samples. */
+    @SerialName("voice_sample_url") val voiceSampleUrl: String? = null,
     /** This month's call time; null on relays/plans without a monthly limit. */
     @SerialName("call_time") val callTime: CallTime? = null,
 )
@@ -114,6 +117,23 @@ data class VoiceOption(
     /** `female`, `male` or `neutral`; kept as a string so a new value doesn't break decoding. */
     val gender: String? = null,
 )
+
+object VoiceSamples {
+    /** The `{lang}` for a sample: `es` for a Spanish app, `en` for anything else. */
+    fun lang(language: String?): String = if (language.equals("es", ignoreCase = true)) "es" else "en"
+
+    /**
+     * Fills the relay's `voice_sample_url` template for one voice. Returns null when there is
+     * no template or the result isn't https (http only on a private network, like the relay).
+     */
+    fun sampleUrl(template: String?, voiceId: String, lang: String): String? {
+        if (template.isNullOrBlank()) return null
+        val url = template
+            .replace("{voice}", URLEncoder.encode(voiceId, "UTF-8"))
+            .replace("{lang}", URLEncoder.encode(lang, "UTF-8"))
+        return url.takeIf { runCatching { RelayUrlPolicy.check(it) }.isSuccess }
+    }
+}
 
 /** Body and response of `PATCH /v1/settings`. */
 @Serializable

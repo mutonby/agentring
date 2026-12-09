@@ -581,7 +581,7 @@ def test_mcp_call_refuses_a_bad_caller_name_or_voice(monkeypatch, tmp_path):
         with pytest.raises(ToolError) as e:
             _mcp_call(monkeypatch, tmp_path / str(i), kw, choice=grok)
         assert ("caller_name" in str(e.value)) or ("voice" in str(e.value))
-    with pytest.raises(ToolError, match="male, female or one of ara, eve, leo, rex, sal"):
+    with pytest.raises(ToolError, match="male, female or one of altair, ara, atlas"):
         _mcp_call(monkeypatch, tmp_path / "v", {"voice": "Charon"}, choice=grok)
 
 
