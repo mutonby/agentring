@@ -188,12 +188,43 @@ final class CallController: NSObject {
             Task { @MainActor in
                 completion?()
                 if let error {
-                    // Do Not Disturb / blocked: other phones may still answer, so don't decline on the relay.
-                    log.warning("CallKit refused the call: \(error.localizedDescription, privacy: .public)")
+                    // Do Not Disturb / a Focus / blocked. Not a decline (other phones may still
+                    // answer): tell the relay why this one can't ring, so the agent learns it and
+                    // the user gets a "missed call" that says why, instead of nothing at all.
+                    let reason = Self.unavailableReason(error)
+                    log.warning("CallKit refused the call (\(reason.rawValue, privacy: .public)): \(error.localizedDescription, privacy: .public)")
                     self.finish(call, message: L("call_missed"), reportReason: nil)
+                    self.reportUnavailable(call.callId, reason)
                     return
                 }
                 self.startedRinging(call)
+            }
+        }
+    }
+
+    nonisolated static func unavailableReason(_ error: Error) -> UnavailableReason {
+        guard let e = error as? CXErrorCodeIncomingCallError else { return .unavailable }
+        switch e.code {
+        case .filteredByDoNotDisturb: return .doNotDisturb
+        case .filteredByBlockList: return .blocked
+        default: return .unavailable
+        }
+    }
+
+    /// Outlives the call on purpose: `finish` already cancelled the call's tasks.
+    private func reportUnavailable(_ callId: String, _ reason: UnavailableReason) {
+        guard let api else { return }
+        // Woken by a VoIP push, the app may be suspended right after CallKit's answer: ask for time.
+        let bg = UIApplication.shared.beginBackgroundTask(withName: "report-unavailable")
+        Task {
+            defer { if bg != .invalid { UIApplication.shared.endBackgroundTask(bg) } }
+            for attempt in 0..<2 {
+                do {
+                    try await api.reportUnavailable(callId, reason: reason)
+                    return
+                } catch {
+                    log.warning("report unavailable failed (\(attempt)): \(error.localizedDescription, privacy: .public)")
+                }
             }
         }
     }

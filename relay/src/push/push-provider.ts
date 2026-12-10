@@ -16,7 +16,8 @@ export interface PushOptions {
   collapseKey?: string;
 }
 
-export type PushResult = { ok: true } | { ok: false; unregistered: boolean; error: string };
+/** `id`: the push service's id for the message (APNs `apns-id`), to trace it with Apple or Google. */
+export type PushResult = { ok: true; id?: string } | { ok: false; unregistered: boolean; error: string };
 
 export interface PushProvider {
   readonly name: string;

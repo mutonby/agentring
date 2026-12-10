@@ -212,7 +212,7 @@ describe("apnsRequestFor", () => {
 });
 
 describe("ApnsProvider over HTTP/2", () => {
-  async function fakeApple(status: number, body = "") {
+  async function fakeApple(status: number, body = "", apnsId?: string) {
     const seen: Array<{ headers: http2.IncomingHttpHeaders; body: string }> = [];
     const server = http2.createServer();
     server.on("stream", (stream, headers) => {
@@ -221,7 +221,7 @@ describe("ApnsProvider over HTTP/2", () => {
       stream.on("data", (c: string) => (data += c));
       stream.on("end", () => {
         seen.push({ headers, body: data });
-        stream.respond({ ":status": status });
+        stream.respond({ ":status": status, ...(apnsId ? { "apns-id": apnsId } : {}) });
         stream.end(body);
       });
     });
@@ -241,10 +241,11 @@ describe("ApnsProvider over HTTP/2", () => {
   }
 
   it("sends a VoIP push with a valid ES256 provider token", async () => {
-    const apple = await fakeApple(200);
+    const apple = await fakeApple(200, "", "77A2B1E0-6E3C-4F5A-9B1D-0C2E8F4A6B10");
     const { p, publicPem } = provider(apple.url);
     const res = await p.send({ token: VOIP, env: "production", pushType: "voip", priority: 10, expiration: 123, payload: { aps: {}, v: "1" } });
-    expect(res).toEqual({ ok: true });
+    // Apple's id for the push, logged so a push can be traced with Apple.
+    expect(res).toEqual({ ok: true, id: "77A2B1E0-6E3C-4F5A-9B1D-0C2E8F4A6B10" });
     const { headers, body } = apple.seen[0]!;
     expect(headers[":path"]).toBe(`/3/device/${VOIP}`);
     expect(headers["apns-topic"]).toBe("dev.agentring.app.voip");

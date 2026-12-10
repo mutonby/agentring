@@ -325,6 +325,38 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
 
+  /v1/calls/{call_id}/unavailable:
+    parameters:
+      - $ref: "#/components/parameters/CallId"
+    post:
+      tags: [calls]
+      operationId: reportUnavailable
+      summary: Device reports that it got the invite but the phone would not let it ring.
+      description: |
+        For example iOS refused the incoming call because of Do Not Disturb, a Focus
+        or a blocked caller. Like a decline, this only stops this phone's ringing:
+        other phones may still answer. When no phone is left ringing or on the call,
+        the call ends at once as `missed` with this reason as `end_reason` (and the
+        `call.missed` event carries it), so the agent learns why nobody answered
+        instead of waiting for the ring timeout.
+      security: [{ deviceJwt: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              additionalProperties: false
+              properties:
+                reason: { $ref: "#/components/schemas/UnavailableReason" }
+      responses:
+        "204": { description: Recorded (idempotent; ignored if this phone is no longer ringing). }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /v1/calls/{call_id}/accept:
     parameters:
       - $ref: "#/components/parameters/CallId"
@@ -722,7 +754,17 @@ components:
       enum: [ringing, active, ended, missed, declined, canceled]
     EndReason:
       type: string
-      enum: [hangup, canceled, room_closed, error, quota]
+      description: |
+        Why the call ended. `do_not_disturb`, `blocked` and `unavailable` are for a
+        `missed` call that no phone could ring (see `reportUnavailable`).
+      enum: [hangup, canceled, room_closed, error, quota, do_not_disturb, blocked, unavailable]
+
+    UnavailableReason:
+      type: string
+      description: |
+        Why a phone could not ring: `do_not_disturb` (Do Not Disturb or a Focus),
+        `blocked` (the caller is blocked on the phone), `unavailable` (anything else).
+      enum: [do_not_disturb, blocked, unavailable]
 
     Error:
       type: object
@@ -1159,6 +1201,9 @@ components:
           properties:
             type: { const: call.missed }
             call_id: { $ref: "#/components/schemas/CallId" }
+            reason:
+              description: Set when the call ended early because no phone could ring (`reportUnavailable`).
+              $ref: "#/components/schemas/UnavailableReason"
 
     MsgNewEvent:
       allOf:

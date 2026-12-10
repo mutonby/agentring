@@ -36,6 +36,14 @@ from .sync import catch_up
 
 log = logging.getLogger("agentring.mcp")
 
+# Why the user's phone could not ring, by the relay's end_reason for a missed call.
+CANNOT_RING_NOTES = {
+    "do_not_disturb": "The phone did not ring: Do Not Disturb or a Focus mode is on, so the phone silenced "
+                      "the call. Tell the user in writing, or try again later.",
+    "blocked": "The phone did not ring: it blocks calls from this caller.",
+    "unavailable": "The phone got the call but could not ring it.",
+}
+
 # Newest first. 2025-11-25 needs nothing new from a tools-only server: argument errors are
 # already tool results with isError, and the HTTP server checks Origin. Hermes sends it.
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -336,8 +344,22 @@ class AgentringTools:
             note = await self.quota_cutoff_note(r.call_id)
             if note:
                 out["note"] = note
+        elif not r.answered:
+            note = await self.cannot_ring_note(r.call_id)
+            if note:
+                out["note"] = note
         out["transcript"] = [{"who": "user" if role == "user" else "voice_ai", "text": t} for role, t in r.transcript]
         return out
+
+    async def cannot_ring_note(self, call_id: str) -> str | None:
+        """A note for the agent when the phone got the call but could not ring (the relay's
+        `end_reason` for a missed call: Do Not Disturb, a blocked caller...)."""
+        try:
+            call = await asyncio.to_thread(self.client.get_call, call_id)
+        except Exception as e:  # only a hint: never let it spoil the call's result
+            log.debug("no call state for the note: %s", e)
+            return None
+        return CANNOT_RING_NOTES.get(call.get("end_reason") or "") if call.get("state") == "missed" else None
 
     async def quota_cutoff_note(self, call_id: str) -> str | None:
         """A note for the agent when the relay ended the call because the month's minutes ran out."""

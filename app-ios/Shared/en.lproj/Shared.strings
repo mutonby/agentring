@@ -1,3 +1,5 @@
 /* Generated from app-android/app/src/main/res (same keys) plus iOS-only strings. */
 "call_in_progress_with" = "Call in progress with %1$@";
 "call_missed_from" = "Missed call from %1$@";
+"call_missed_dnd" = "Your iPhone silenced it (Do Not Disturb or a Focus is on).";
+"call_missed_blocked" = "Your iPhone blocks calls from this caller.";

@@ -116,8 +116,8 @@ export class ApnsProvider implements ApnsSender {
       "content-type": "application/json",
     };
     try {
-      const { status, body } = await this.request(req.env, headers, JSON.stringify(req.payload));
-      if (status === 200) return { ok: true };
+      const { status, body, id } = await this.request(req.env, headers, JSON.stringify(req.payload));
+      if (status === 200) return id ? { ok: true, id } : { ok: true };
       const reason = safeReason(body);
       // 410 = the token is no longer active; BadDeviceToken = wrong token or wrong gateway.
       const unregistered = status === 410 || reason === "Unregistered" || reason === "BadDeviceToken";
@@ -128,17 +128,21 @@ export class ApnsProvider implements ApnsSender {
     }
   }
 
-  private request(env: ApnsEnv, headers: http2.OutgoingHttpHeaders, body: string): Promise<{ status: number; body: string }> {
+  private request(env: ApnsEnv, headers: http2.OutgoingHttpHeaders, body: string): Promise<{ status: number; body: string; id?: string }> {
     return new Promise((resolve, reject) => {
       const s = this.session(env);
       const stream = s.request(headers);
       let status = 0;
+      let id: string | undefined;
       let data = "";
       stream.setEncoding("utf8");
       stream.setTimeout(REQUEST_TIMEOUT_MS, () => stream.close(http2.constants.NGHTTP2_CANCEL));
-      stream.on("response", (h) => (status = Number(h[":status"])));
+      stream.on("response", (h) => {
+        status = Number(h[":status"]);
+        if (typeof h["apns-id"] === "string") id = h["apns-id"];
+      });
       stream.on("data", (chunk: string) => (data += chunk));
-      stream.on("end", () => resolve({ status, body: data }));
+      stream.on("end", () => resolve({ status, body: data, ...(id ? { id } : {}) }));
       stream.on("close", () => status === 0 && reject(new Error("APNs stream closed without a response")));
       stream.on("error", reject);
       stream.end(body);

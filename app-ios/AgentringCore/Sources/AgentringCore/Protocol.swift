@@ -390,7 +390,25 @@ public struct CallEnd: Codable, Equatable, Sendable {
 
 public struct CallMissed: Codable, Equatable, Sendable {
     public let callId: String
-    enum CodingKeys: String, CodingKey { case callId = "call_id" }
+    /// Set when no phone could ring (`UnavailableReason`: `do_not_disturb`, `blocked`, `unavailable`).
+    public var reason: String?
+    public init(callId: String, reason: String? = nil) {
+        self.callId = callId
+        self.reason = reason
+    }
+    enum CodingKeys: String, CodingKey {
+        case callId = "call_id"
+        case reason
+    }
+}
+
+/// Why this phone could not ring a call it was invited to (`POST /v1/calls/{id}/unavailable`).
+public enum UnavailableReason: String, Codable, Sendable {
+    /// Do Not Disturb or a Focus silenced the call.
+    case doNotDisturb = "do_not_disturb"
+    /// The caller is blocked on the phone.
+    case blocked
+    case unavailable
 }
 
 public struct MsgNew: Codable, Equatable, Sendable {

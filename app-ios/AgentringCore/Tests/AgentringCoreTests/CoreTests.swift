@@ -34,6 +34,13 @@ func fixture(_ path: String) throws -> String {
         #expect(ev.seq == 41)
     }
 
+    @Test func callMissedCarriesWhyNoPhoneCouldRing() throws {
+        let plain = try Event.parse(#"{"type":"call.missed","id":"evt_1","ts":5,"seq":9,"call_id":"call_1"}"#)
+        #expect(plain.body == .callMissed(CallMissed(callId: "call_1")))
+        let dnd = try Event.parse(#"{"type":"call.missed","id":"evt_2","ts":6,"seq":10,"call_id":"call_1","reason":"do_not_disturb"}"#)
+        #expect(dnd.body == .callMissed(CallMissed(callId: "call_1", reason: "do_not_disturb")))
+    }
+
     @Test func unknownEventTypesAreTolerated() throws {
         let ev = try Event.parse(#"{"type":"future.thing","id":"evt_1","ts":5,"seq":9,"x":1}"#)
         #expect(ev.body == .unknown)
@@ -246,6 +253,17 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
         #expect(StubProtocol.seen[0].value(forHTTPHeaderField: "Authorization") == "Bearer jwt_1")
         #expect(StubProtocol.seen[1].url?.path == "/t/tnt_1/v1/calls/call_1/ringing")
         #expect(StubProtocol.seen[1].httpMethod == "POST")
+    }
+
+    @Test func reportUnavailableSendsTheReason() async throws {
+        let a = api()
+        StubProtocol.handler = { _ in (204, "") }
+        try await a.reportUnavailable("call_1", reason: .doNotDisturb)
+        let req = StubProtocol.seen[0]
+        #expect(req.httpMethod == "POST")
+        #expect(req.url?.path == "/t/tnt_1/v1/calls/call_1/unavailable")
+        let body = try JSONSerialization.jsonObject(with: req.httpBody ?? Data()) as! [String: String]
+        #expect(body == ["reason": "do_not_disturb"])
     }
 
     @Test func updateSettingsPatchesTheVoice() async throws {

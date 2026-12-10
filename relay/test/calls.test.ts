@@ -264,6 +264,47 @@ describe("calls", () => {
     expect((await placeCall(b)).statusCode).toBe(201);
   });
 
+  it("a phone that can't ring (Do Not Disturb) ends the call at once as missed, with the reason", async () => {
+    const b = await app();
+    const dev = await pairDevice(b);
+    const { call } = (await placeCall(b)).json();
+    const url = `/v1/calls/${call.call_id}/unavailable`;
+
+    // Only devices, only known reasons.
+    expect((await b.app.inject({ method: "POST", url, headers: AGENT, payload: { reason: "blocked" } })).statusCode).toBe(403);
+    expect((await b.app.inject({ method: "POST", url, headers: dev.headers, payload: { reason: "busy" } })).statusCode).toBe(400);
+    expect((await b.app.inject({ method: "POST", url, headers: dev.headers, payload: {} })).statusCode).toBe(400);
+
+    const r = await b.app.inject({ method: "POST", url, headers: dev.headers, payload: { reason: "do_not_disturb" } });
+    expect(r.statusCode).toBe(204);
+    const got = (await b.app.inject({ url: `/v1/calls/${call.call_id}`, headers: AGENT })).json();
+    expect(got).toMatchObject({ state: "missed", ended_by: "relay", end_reason: "do_not_disturb" });
+    expect(eventsOf(b).at(-1)).toMatchObject({ type: "call.missed", call_id: call.call_id, reason: "do_not_disturb" });
+    expect(b.livekit.deleted).toEqual([call.call_id]);
+
+    // Idempotent once the call is over; a new call can be placed.
+    expect((await b.app.inject({ method: "POST", url, headers: dev.headers, payload: { reason: "do_not_disturb" } })).statusCode).toBe(204);
+    expect(eventsOf(b).filter((e) => e.type === "call.missed")).toHaveLength(1);
+    expect((await placeCall(b)).statusCode).toBe(201);
+  });
+
+  it("a phone that can't ring only stops itself while another phone still rings", async () => {
+    const b = await app();
+    const a = await pairDevice(b);
+    const other = await pairDevice(b);
+    const { call } = (await placeCall(b)).json();
+    const r = await b.app.inject({ method: "POST", url: `/v1/calls/${call.call_id}/unavailable`, headers: a.headers, payload: { reason: "blocked" } });
+    expect(r.statusCode).toBe(204);
+    expect(b.ctx.calls!.get(call.call_id)!.state).toBe("ringing");
+    expect(eventsOf(b).some((e) => e.type === "call.missed")).toBe(false);
+    // The other phone can still answer.
+    const acc = await b.app.inject({ method: "POST", url: `/v1/calls/${call.call_id}/accept`, headers: other.headers });
+    expect(acc.statusCode).toBe(200);
+    expect(acc.json().call.state).toBe("active");
+    // The phone that couldn't ring can't answer anymore (it may still join).
+    expect((await b.app.inject({ method: "POST", url: `/v1/calls/${call.call_id}/accept`, headers: a.headers })).statusCode).toBe(409);
+  });
+
   it("decline and cancel", async () => {
     const b = await app();
     const dev = await pairDevice(b);

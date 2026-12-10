@@ -23,8 +23,13 @@ public enum PushContent {
         switch event.body {
         case .msgNew(let m):
             return Text(title: agentName, body: m.text)
-        case .callMissed:
-            return Text(title: agentName, body: String(format: L10n.callMissedFrom, agentName))
+        case .callMissed(let m):
+            let missed = String(format: L10n.callMissedFrom, agentName)
+            switch m.reason {
+            case "do_not_disturb": return Text(title: agentName, body: missed + "\n" + L10n.callMissedDoNotDisturb)
+            case "blocked": return Text(title: agentName, body: missed + "\n" + L10n.callMissedBlocked)
+            default: return Text(title: agentName, body: missed)
+            }
         case .callAccept:
             return Text(title: agentName, body: String(format: L10n.callInProgressWith, agentName))
         default:
@@ -40,6 +45,8 @@ public enum L10n {
     }
     public static var callMissedFrom: String { s("call_missed_from") }
     public static var callInProgressWith: String { s("call_in_progress_with") }
+    public static var callMissedDoNotDisturb: String { s("call_missed_dnd") }
+    public static var callMissedBlocked: String { s("call_missed_blocked") }
 }
 
 /// Messages the notification extension verified while the app wasn't running, handed

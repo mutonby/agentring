@@ -99,6 +99,12 @@ public struct RelayAPI: Sendable {
         _ = try await send("POST", "/v1/calls/\(callId)/ringing")
     }
 
+    /// The phone got the invite but could not ring it (iOS refused the call). Only stops
+    /// this phone; the relay ends the call as missed, with the reason, if no phone is left.
+    public func reportUnavailable(_ callId: String, reason: UnavailableReason) async throws {
+        _ = try await send("POST", "/v1/calls/\(callId)/unavailable", body: ["reason": reason.rawValue])
+    }
+
     /// Answers a ringing call; after the ring window it fails with 409 `invalid_state` (use `joinCall`).
     public func acceptCall(_ callId: String) async throws -> CallWithJoin {
         try await call("POST", "/v1/calls/\(callId)/accept")

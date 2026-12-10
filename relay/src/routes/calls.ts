@@ -288,6 +288,30 @@ export class Calls {
   }
 
   /**
+   * The phone got the invite but could not ring (iOS refused the call: Do Not Disturb,
+   * a Focus, a blocked caller). Like a decline it only stops this phone; when no phone
+   * is left ringing or on the call, the call ends at once as `missed` with the reason,
+   * so the agent learns why instead of waiting for the ring timeout.
+   */
+  unavailable(callId: string, deviceId: string, reason: Schemas["UnavailableReason"]): void {
+    const c = this.get(callId);
+    if (!c) throw notFound("Call");
+    if (c.direction !== "agent_to_user" || !canSee(c, { kind: "device", deviceId })) throw notForThisDevice();
+    if (this.part(callId, deviceId) !== "ringing" || (c.state !== "ringing" && c.state !== "active")) return;
+    this.setPart(callId, deviceId, "missed");
+    this.ringingDevices.get(callId)?.delete(deviceId);
+    this.ctx.log.info({ call: callId, device: deviceId, reason }, "phone could not ring");
+    if (c.state !== "ringing" || this.countParts(callId, "ringing", "joined") > 0) return;
+    const res = this.ctx.db
+      .prepare("UPDATE calls SET state = 'missed', ended_at = ?, ended_by = 'relay', end_reason = ? WHERE call_id = ? AND state = 'ringing'")
+      .run(Date.now(), reason, callId);
+    if (res.changes !== 1) return;
+    this.settle(callId);
+    this.ctx.events.emit({ type: "call.missed", call_id: callId, reason });
+    this.closeRoom(callId);
+  }
+
+  /**
    * Answer. For agent calls any phone may answer while the call rings (until
    * `expires_at`), and a phone that already joined may rejoin (new token) while
    * the call is active. The first answer moves the call to `active`.
@@ -647,6 +671,28 @@ export function callRoutes(app: FastifyInstance, ctx: Ctx, calls: Calls): void {
       const p = principal(req);
       if (p.kind !== "device") throw new Error("unreachable");
       calls.ringing(req.params.call_id, p.deviceId);
+      return reply.code(204).send();
+    },
+  );
+
+  app.post<{ Params: { call_id: string }; Body: { reason: Schemas["UnavailableReason"] } }>(
+    "/v1/calls/:call_id/unavailable",
+    {
+      preHandler: requireAuth(ctx, "device"),
+      schema: {
+        params: CALL_ID,
+        body: {
+          type: "object",
+          required: ["reason"],
+          additionalProperties: false,
+          properties: { reason: { type: "string", enum: ["do_not_disturb", "blocked", "unavailable"] } },
+        },
+      },
+    },
+    async (req, reply) => {
+      const p = principal(req);
+      if (p.kind !== "device") throw new Error("unreachable");
+      calls.unavailable(req.params.call_id, p.deviceId, req.body.reason);
       return reply.code(204).send();
     },
   );

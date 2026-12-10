@@ -381,3 +381,31 @@ def test_call_cut_off_by_the_quota_gets_a_note():
     assert note and note.startswith("The call was cut off") and "https://cloud.example/app#usage" in note
     assert asyncio.run(t.quota_cutoff_note("c2")) is None
     assert asyncio.run(t.quota_cutoff_note("nope")) is None
+
+
+def test_call_the_phone_could_not_ring_gets_a_note():
+    import asyncio
+
+    from agentring.mcp_server import AgentringTools
+    from agentring.relay_client import RelayError
+
+    class Client:
+        relay_url = "http://relay"
+        calls = {
+            "dnd": {"state": "missed", "end_reason": "do_not_disturb"},
+            "blocked": {"state": "missed", "end_reason": "blocked"},
+            "timeout": {"state": "missed"},
+            "declined": {"state": "declined"},
+        }
+
+        def get_call(self, call_id):
+            if call_id not in self.calls:
+                raise RelayError(404, "not_found", "Call not found")
+            return self.calls[call_id]
+
+    t = AgentringTools(Client(), store=None)  # type: ignore[arg-type]
+    note = asyncio.run(t.cannot_ring_note("dnd"))
+    assert note and "Do Not Disturb" in note
+    assert "blocks" in (asyncio.run(t.cannot_ring_note("blocked")) or "")
+    for plain in ("timeout", "declined", "nope"):
+        assert asyncio.run(t.cannot_ring_note(plain)) is None

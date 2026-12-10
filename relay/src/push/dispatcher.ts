@@ -170,7 +170,7 @@ export class PushDispatcher {
     const devices = this.db
       .prepare(
         `SELECT device_id, platform, push_secret, fcm_token, apns_token, voip_token, apns_env FROM devices
-         WHERE revoked_at IS NULL AND (fcm_token IS NOT NULL OR apns_token IS NOT NULL OR voip_token IS NOT NULL)`,
+         WHERE revoked_at IS NULL`,
       )
       .all() as unknown as DeviceRow[];
     // A targeted call's pushes only go to the phones it targets.
@@ -185,7 +185,8 @@ export class PushDispatcher {
   }
 
   private sendFcm(event: Event, rule: PushRule, d: DeviceRow): void {
-    if (!this.provider || !d.fcm_token) return;
+    if (!this.provider) return;
+    if (!d.fcm_token) return this.noToken(event, d);
     const token = d.fcm_token;
     const payload = buildPayload(this.relayId, d.push_secret, event);
     this.track(event, d, this.provider.send({ deviceId: d.device_id, token }, payload, rule), "fcm_token", token);
@@ -196,16 +197,25 @@ export class PushDispatcher {
     const data = buildPayload(this.relayId, d.push_secret, event, APNS_MAX_EVENT_BYTES);
     const env: ApnsEnv = d.apns_env === "sandbox" ? "sandbox" : "production";
     const req = apnsRequestFor(event, rule, data, { apns: d.apns_token, voip: d.voip_token, env }, this.agentName);
-    if (!req) return;
+    if (!req) return this.noToken(event, d);
     const column = req.pushType === "voip" ? "voip_token" : "apns_token";
     this.track(event, d, this.apns.send(req), column, req.token);
+  }
+
+  /** A phone that can't be woken for a call: worth a line, since the call won't ring there. */
+  private noToken(event: Event, d: DeviceRow): void {
+    if (event.type === "call.invite") this.log.info({ device: d.device_id, call: event.call_id, platform: d.platform }, "push skipped: no token");
   }
 
   private track(event: Event, d: DeviceRow, sent: Promise<PushResult>, column: "fcm_token" | "apns_token" | "voip_token", token: string): void {
     void sent
       .then((res) => {
         if (res.ok) {
-          this.log.debug({ device: d.device_id, event: event.type }, "push sent");
+          // Calls are logged at info: "it never rang" tickets need to know the push went out
+          // (and its id, to trace it with Apple or Google).
+          const fields = { device: d.device_id, event: event.type, ...("call_id" in event ? { call: event.call_id } : {}), ...(res.id ? { push_id: res.id } : {}) };
+          if (event.type === "call.invite" || event.type === "call.missed") this.log.info(fields, "push sent");
+          else this.log.debug(fields, "push sent");
           return;
         }
         this.log.warn({ device: d.device_id, event: event.type, error: res.error }, "push failed");

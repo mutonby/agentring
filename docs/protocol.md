@@ -208,6 +208,10 @@ user answers → POST /v1/calls/{id}/accept → 200 { call, join }  → app join
 relay: state active, event call.accept
 hang up (either side) → POST /v1/calls/{id}/end → state ended, event call.end
 no answer in 30 s → state missed, event call.missed → daemon sends msg.new(reason) fallback (M4)
+phone can't ring (iOS: Do Not Disturb / Focus / blocked caller)
+  → POST /v1/calls/{id}/unavailable {reason} → only that phone stops; with no phone
+    left, state missed at once, end_reason = reason, call.missed carries it
+    → the MCP `call` result gets a note saying why
 ```
 
 ### Inbound call (user → agent) (M4)

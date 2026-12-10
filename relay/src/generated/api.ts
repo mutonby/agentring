@@ -256,6 +256,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/calls/{call_id}/unavailable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                call_id: components["parameters"]["CallId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Device reports that it got the invite but the phone would not let it ring.
+         * @description For example iOS refused the incoming call because of Do Not Disturb, a Focus
+         *     or a blocked caller. Like a decline, this only stops this phone's ringing:
+         *     other phones may still answer. When no phone is left ringing or on the call,
+         *     the call ends at once as `missed` with this reason as `end_reason` (and the
+         *     `call.missed` event carries it), so the agent learns why nobody answered
+         *     instead of waiting for the ring timeout.
+         */
+        post: operations["reportUnavailable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/calls/{call_id}/accept": {
         parameters: {
             query?: never;
@@ -509,8 +536,18 @@ export interface components {
         CallDirection: "agent_to_user" | "user_to_agent";
         /** @enum {string} */
         CallState: "ringing" | "active" | "ended" | "missed" | "declined" | "canceled";
-        /** @enum {string} */
-        EndReason: "hangup" | "canceled" | "room_closed" | "error" | "quota";
+        /**
+         * @description Why the call ended. `do_not_disturb`, `blocked` and `unavailable` are for a
+         *     `missed` call that no phone could ring (see `reportUnavailable`).
+         * @enum {string}
+         */
+        EndReason: "hangup" | "canceled" | "room_closed" | "error" | "quota" | "do_not_disturb" | "blocked" | "unavailable";
+        /**
+         * @description Why a phone could not ring: `do_not_disturb` (Do Not Disturb or a Focus),
+         *     `blocked` (the caller is blocked on the phone), `unavailable` (anything else).
+         * @enum {string}
+         */
+        UnavailableReason: "do_not_disturb" | "blocked" | "unavailable";
         Error: {
             error: {
                 /**
@@ -856,6 +893,8 @@ export interface components {
             /** @constant */
             type: "call.missed";
             call_id: components["schemas"]["CallId"];
+            /** @description Set when the call ended early because no phone could ring (`reportUnavailable`). */
+            reason?: components["schemas"]["UnavailableReason"];
         } & {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -1380,6 +1419,36 @@ export interface operations {
                 content?: never;
             };
             401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    reportUnavailable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                call_id: components["parameters"]["CallId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    reason: components["schemas"]["UnavailableReason"];
+                };
+            };
+        };
+        responses: {
+            /** @description Recorded (idempotent; ignored if this phone is no longer ringing). */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
         };
     };
