@@ -20,7 +20,9 @@ First choose where the relay runs:
 | Security | HTTPS with an automatic certificate | plain HTTP, accepted only on private and Tailscale addresses |
 
 Already running Caddy, Traefik, nginx or Coolify on your server? Use option A with
-[an existing reverse proxy](#behind-an-existing-reverse-proxy-with-calls).
+[an existing reverse proxy](#behind-an-existing-reverse-proxy-with-calls). To try the
+relay on [Floo](https://getfloo.com) instead of a server, see
+[On Floo](#on-floo-relay-only-experimental) and its limitations first.
 
 ## 1. Firebase: what wakes the phone (5 minutes, free)
 
@@ -236,3 +238,88 @@ and ships without npm/yarn; **no secret is passed as an environment variable**.
 4. The relay generates its API key on first start; read it with
    `docker exec <relay container> cat /data/api_key` and give it only to the daemon
    (`agentring init`).
+
+## On Floo (relay only, experimental)
+
+[Floo](https://getfloo.com) is a hosting platform that builds an app's `Dockerfile`
+and runs it behind HTTPS, with environment variables and secrets managed outside
+git. It can run the relay container, but it is not a drop-in replacement for
+option A. Read the limitations before choosing it:
+
+- **Relay only.** LiveKit needs UDP 50000–50100 and TCP 7881 for call audio, which
+  Floo does not publish, so LiveKit stays external: a server you run or rent,
+  pointed at with `LIVEKIT_URL` / `LIVEKIT_API_URL`. The daemon stays on the
+  computer where your agent runs, as in step 3.
+- **No push notifications.** The relay reads the two Firebase files from disk
+  (`FCM_SERVICE_ACCOUNT_FILE`, `FCM_GOOGLE_SERVICES_FILE`), and Floo environment
+  variables are values, not mounted files. Without them, messages and calls only
+  reach the phone while the app is open on screen; a locked phone does not ring.
+- **State does not survive a redeploy.** The relay keeps pairing, devices and
+  message history in a SQLite file, and Floo gives the container no persistent
+  volume for it. Set `AGENTRING_API_KEY` explicitly so the daemon's key stays the
+  same, and expect to pair the phone again after each redeploy.
+- **LiveKit webhooks are refused.** The relay only accepts the LiveKit webhook
+  when it arrives without `X-Forwarded-For`, so a webhook from an external
+  LiveKit routed through Floo's edge gets a 404 and room-finished cleanup may
+  not reach the relay.
+
+If that trade-off is acceptable (for example, trying the relay and messages
+without renting a server), deploy from a fork or clone of this repo:
+
+1. Add a `floo.app.toml` at the repository root. `access_mode = "public"` because
+   the phone and daemon authenticate to the relay itself, not through Floo
+   sign-in; one instance only, because the relay's state is a single SQLite file:
+
+   ```toml
+   [app]
+   name = "my-agentring"
+   access_mode = "public"
+
+   [services.relay]
+   type = "web"
+   path = "relay"
+   port = 8080
+   min_instances = 1
+   max_instances = 1
+
+   [services.relay.env]
+   required = ["AGENTRING_PUBLIC_URL", "AGENTRING_API_KEY"]
+   optional = ["AGENTRING_AGENT_NAME", "AGENTRING_DATA_DIR", "LIVEKIT_URL", "LIVEKIT_API_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"]
+   ```
+
+2. Install the Floo CLI, sign in, and set the variables listed in
+   `deploy/.env.floo.example`. `AGENTRING_PUBLIC_URL` is the app's Floo URL
+   (`https://my-agentring.getfloo.app` for the name above); the relay refuses to
+   start without an `https://` public URL. Secrets go in with `--stdin` so they
+   stay out of shell history:
+
+   ```bash
+   curl -fsSL https://getfloo.com/install.sh | bash
+   floo auth login
+   floo env set AGENTRING_PUBLIC_URL=https://my-agentring.getfloo.app
+   echo "ak_$(openssl rand -hex 24)" | floo env set AGENTRING_API_KEY --stdin
+   floo env set AGENTRING_DATA_DIR=/tmp/agentring
+   # Optional, for calls against an external LiveKit:
+   floo env set LIVEKIT_URL=wss://livekit.example.com
+   floo env set LIVEKIT_API_URL=https://livekit.example.com
+   floo env set LIVEKIT_API_KEY=<key id>
+   floo env set LIVEKIT_API_SECRET --stdin
+   ```
+
+   If the first deploy stops because the app or a required variable does not
+   exist yet, create the app with that deploy, set the variables, and deploy
+   again.
+
+3. Deploy and check it:
+
+   ```bash
+   floo deploy
+   curl https://my-agentring.getfloo.app/healthz   # prints {"ok":true}
+   ```
+
+4. Point the daemon at it with the API key you set, then pair as in steps 3–4:
+
+   ```bash
+   agentring init --relay https://my-agentring.getfloo.app --api-key ak_...
+   agentring pair
+   ```
