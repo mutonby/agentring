@@ -2,8 +2,8 @@
 # (daemon/Dockerfile and .github/workflows/release.yml), so building the wheel never
 # pulls a just-published release. All >= 2 weeks old on 2026-10-27.
 hatchling==1.32.4
-packaging==26.3
+packaging==26.4
 pathspec==1.1.1
 pluggy==1.7.0
-tomlkit==0.15.2
+tomlkit==0.15.3
 trove-classifiers==2026.9.21.13
