@@ -149,6 +149,8 @@
     <string name="pair_self_2_body">It prints a QR code in the terminal:</string>
     <string name="calls_title">Make sure it rings</string>
     <string name="calls_body">Calls should ring even when the phone is locked and asleep. Allow what\'s missing below.</string>
+    <string name="calls_allow_dnd">Allow in Do Not Disturb</string>
+    <string name="calls_dnd_hint">One more step: let urgent calls ring even when Do Not Disturb is on. Android asks you to switch it on yourself.</string>
     <string name="calls_later">Skip for now</string>
     <string name="done_subtitle">Your phone is ready. Let\'s try it.</string>
     <string name="try_it">Try it</string>

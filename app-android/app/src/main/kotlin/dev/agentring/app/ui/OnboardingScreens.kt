@@ -78,6 +78,7 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import dev.agentring.app.BuildConfig
 import dev.agentring.app.Graph
 import dev.agentring.app.R
+import dev.agentring.app.call.CallPermissions
 import dev.agentring.app.data.Pairing
 import dev.agentring.app.notify.Notifications
 import kotlinx.coroutines.Dispatchers
@@ -461,11 +462,36 @@ private fun PairPage(setup: Setup, onPaired: () -> Unit) {
 
 @Composable
 private fun CallsPage(onNext: () -> Unit) {
+    val ctx = LocalContext.current
     val ready = rememberCallsReady()
+    val dnd = rememberPermissionOk(CallPermissions.Item.DND)
+    // Do Not Disturb access is a special permission Android never grants on install, and
+    // its row sits last and marked optional, so people skipped it and urgent calls stayed
+    // silent in Do Not Disturb. Once the required items are done, ask for it before moving on.
+    val askDnd = ready && !dnd
     Page(bottom = {
-        PrimaryButton(stringResource(if (ready) R.string.continue_ else R.string.calls_later), "calls_next", onClick = onNext)
+        if (askDnd) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                PrimaryButton(stringResource(R.string.calls_allow_dnd), "calls_dnd") {
+                    runCatching { ctx.startActivity(CallPermissions.settingsIntent(ctx, CallPermissions.Item.DND)) }
+                }
+                TextButton(onClick = onNext, modifier = Modifier.testTag("calls_next")) {
+                    Text(stringResource(R.string.calls_later))
+                }
+            }
+        } else {
+            PrimaryButton(stringResource(if (ready) R.string.continue_ else R.string.calls_later), "calls_next", onClick = onNext)
+        }
     }) {
         PageHeader(R.string.calls_title, R.string.calls_body, rememberVectorPainter(Icons.Filled.Notifications))
+        if (askDnd) {
+            Text(
+                stringResource(R.string.calls_dnd_hint),
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("calls_dnd_hint"),
+            )
+        }
         CallReadinessCard(showHeader = false)
     }
 }

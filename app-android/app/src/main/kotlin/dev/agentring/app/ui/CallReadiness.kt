@@ -83,6 +83,18 @@ fun rememberCallsReady(): Boolean {
     return remember(tick) { CallPermissions.required.all { CallPermissions.isOk(ctx, it) } }
 }
 
+/** True when [item] is in place; re-checked every time the screen resumes. */
+@Composable
+fun rememberPermissionOk(item: Item): Boolean {
+    val ctx = LocalContext.current
+    var tick by remember { mutableIntStateOf(0) }
+    LifecycleResumeEffect(Unit) {
+        tick++
+        onPauseOrDispose {}
+    }
+    return remember(tick) { CallPermissions.isOk(ctx, item) }
+}
+
 /** Checklist of what calls need, each with a button that fixes it. */
 @Composable
 fun CallReadinessCard(modifier: Modifier = Modifier, showHeader: Boolean = true) {

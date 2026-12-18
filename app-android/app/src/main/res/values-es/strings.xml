@@ -138,6 +138,8 @@
     <string name="pair_self_2_body">Muestra un código QR en la terminal:</string>
     <string name="calls_title">Que suene seguro</string>
     <string name="calls_body">Las llamadas deben sonar aunque el móvil esté bloqueado y en reposo. Permite lo que falte.</string>
+    <string name="calls_allow_dnd">Permitir en No molestar</string>
+    <string name="calls_dnd_hint">Un paso más: deja que las llamadas urgentes suenen aunque tengas No molestar. Android pide que lo actives tú.</string>
     <string name="calls_later">Ahora no</string>
     <string name="done_subtitle">Tu móvil está listo. Vamos a probarlo.</string>
     <string name="try_it">Pruébalo</string>
