@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..config import secret
 from .agents import AgentsConfig, Consultations
 from .providers import PROVIDERS, VoiceChoice
 from .session import BeforeTool, CallSession, VoiceAgent
@@ -90,6 +91,20 @@ class BuiltAgent:
             await c.aclose()
 
 
+def _answer_within_s() -> float:
+    """How long `consult_agent` waits for an answer before the call carries on (AGENTRING_ANSWER_WITHIN_S)."""
+    raw = (secret("AGENTRING_ANSWER_WITHIN_S") or "").strip()
+    if not raw:
+        return 20.0
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"AGENTRING_ANSWER_WITHIN_S must be a number of seconds, not {raw!r}") from None
+    if not 0 < value <= 120:
+        raise ValueError(f"AGENTRING_ANSWER_WITHIN_S must be between 0 and 120 seconds, not {value:g}")
+    return value
+
+
 async def build_agent(
     voice_ai: VoiceChoice | str,
     *,
@@ -122,7 +137,7 @@ async def build_agent(
         await asyncio.shield(built.aclose())
         raise
     if agents and agents.agents:
-        built.consultations = Consultations(agents.agents)
+        built.consultations = Consultations(agents.agents, answer_within_s=_answer_within_s())
         tools.append(built.consultations.tool())
     text = read_instructions(instructions)
     if before_tool is None:
