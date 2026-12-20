@@ -41,9 +41,13 @@ The relay keeps a SQLite database in its data directory (`DATA_DIR/relay.db`):
 | `events` | the event log (every persisted event, including message text and call reasons) |
 | `pairing_tokens` | SHA-256 hashes of pairing tokens only |
 
-Messages, calls and events are not deleted automatically. Anyone with access to
-the relay host or its data volume can read all of them and impersonate the
-agent. The relay never handles call audio: media goes through LiveKit.
+Messages, calls and events are not deleted automatically unless retention is
+turned on: `AGENTRING_RETENTION_DAYS=N` deletes messages, events and finished
+calls older than N days (at start, then hourly; in hub mode per loaded tenant).
+Calls answered in the current month are kept until it ends, because they count
+against the plan's call minutes. Retention is off by default. Anyone with access
+to the relay host or its data volume can read everything still stored and
+impersonate the agent. The relay never handles call audio: media goes through LiveKit.
 
 ### Credentials
 
@@ -51,7 +55,13 @@ agent. The relay never handles call audio: media goes through LiveKit.
   (send messages, place calls, list and revoke devices, read the event log).
   The relay compares SHA-256 digests in constant time. On the daemon it is
   stored in `~/.agentring/.env` (mode 600, directory mode 700). Rotate it by
-  setting a new `AGENTRING_API_KEY` on the relay.
+  setting a new `AGENTRING_API_KEY` on the relay and restarting it, which drops
+  every socket. In hub mode the admin API rotates a tenant's key in place: the
+  old key and the tenant's agent tokens stop working at once, and every
+  WebSocket opened with them is closed with 4401, also one still replaying
+  history. A replayed socket's credential is checked again before it goes live,
+  so a holder of an old key can't outlast the rotation and then displace the
+  real daemon.
 - **Device JWT**: HS256, issued at pairing, long-lived. Every request re-checks
   the device row, so `agentring devices revoke <device_id>` takes effect
   immediately: REST calls return 401, open WebSockets are closed with code
@@ -61,7 +71,20 @@ agent. The relay never handles call audio: media goes through LiveKit.
   non-exportable Android Keystore key.
 - **Agent tokens (`at_…`, hub mode)**: short-lived agent credentials, at most one
   hour. They can't create pairing tokens or revoke devices, and a socket opened
-  with one closes when it expires.
+  with one closes when it expires. A tenant has at most 50 live agent tokens;
+  issuing another drops its oldest.
+- **Hub admin token**: full control of every tenant (create, change, delete,
+  rotate keys, pair and revoke phones). Only for the control plane, on an
+  internal network: the admin API answers 404 to anything that came through the
+  public proxy. Failed attempts are logged (never the token) and limited per
+  source address (10, then one every 6 s; `429` meanwhile, even with the right
+  token). Successful changes are logged with route and tenant id.
+- **Hub MCP token (optional)**: `AGENTRING_HUB_MCP_TOKEN` gives the
+  internet-facing `agentring mcp-http` only the three admin calls it needs
+  (read a tenant, resolve an API key, mint an agent token). If that server is
+  compromised, the attacker can act as any tenant's agent for as long as they
+  hold it, but can't create, change or delete tenants, rotate keys, or pair or
+  revoke phones. Use it instead of the full admin token there.
 - **Pairing tokens**: single-use, expire after at most 10 minutes, stored hashed.
   Rotating the API key deletes the unused ones.
   The QR code carries the token in clear: treat it like a password while it is
@@ -145,9 +168,31 @@ a real release key is set up: anyone can build an APK that installs as an update
 over a preview install and reads its stored credentials. Install the app only from
 a source you trust, and prefer a tagged release (signed with the release key).
 
+### Hub mode: one tenant against the others
+
+In hub mode all tenants share one Node process. What stops one tenant (or
+whoever knows its URL) from starving the rest:
+
+- a request rate per tenant on every request and WebSocket upgrade
+  (`AGENTRING_HUB_RATE_PER_S`, default 20/s, burst `AGENTRING_HUB_RATE_BURST`,
+  default 100; then `429 rate_limited` with `Retry-After`), checked before the
+  tenant is loaded; unauthenticated requests count against the tenant they name;
+- plan limits (devices, messages per day, call minutes, unanswered calls per
+  hour); a tenant created without limits gets small finite defaults, never
+  unlimited;
+- at most 64 sockets per tenant, bounded replay buffers, and paged event reads
+  by `seq`;
+- a device's `last_seen_at` written at most once a minute, not on every request;
+- at most 50 live agent tokens per tenant.
+
+The rate limit is per tenant, not per caller: someone who knows a tenant's id
+can use up that tenant's budget (not other tenants'). Volumetric attacks belong
+to the network in front of the hub.
+
 ### Out of scope
 
 - An attacker with root on the relay host, the daemon's machine or the phone.
 - Google (FCM, Gemini) and your hosting provider seeing what this document says
   they can see.
-- Denial of service against a self-hosted relay (there is no rate limiting).
+- Denial of service against a self-hosted relay (there is no rate limiting
+  beyond pairing attempts).

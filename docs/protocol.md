@@ -25,6 +25,15 @@ revokes immediately (REST returns 401, open WebSockets are closed with code
 4401). A phone on the open call also ends that call: its room closes, which is
 what takes back a join token LiveKit keeps refreshing.
 
+Rotating the agent credential (hub mode: `POST /admin/v1/tenants/{tid}/api-key`)
+closes every WebSocket opened with the old key or with an agent token, with code
+4401, also one still replaying history. Before a replayed socket goes live (and,
+for the agent, replaces the current agent socket with 4409), the relay checks its
+credential again and closes it with 4401 if it is no longer valid.
+
+In hub mode each tenant has a request rate ([cloud.md](cloud.md#hub-mode-relay)):
+over it, requests and WebSocket upgrades get `429 rate_limited` with `Retry-After`.
+
 ## Identifiers and time
 
 - IDs are prefixed ULIDs (lexicographically sortable): `dev_…`, `call_…`,
@@ -92,6 +101,11 @@ value return the original message (idempotency for flaky mobile networks).
    `seq > after_seq`, then streams live events.
 3. Client → server frames are not used in v1 (keepalive via WS ping/pong every
    20 s; the relay drops sockets silent for 60 s).
+
+Replay and `GET /v1/events` read the log in pages by `seq` (the primary key), at
+most 500 events per page for REST and 200 per WebSocket page, and a WebSocket
+replay waits for the client to drain each page; with retention on
+(`AGENTRING_RETENTION_DAYS`) old events are gone, but `last_seq` never goes back.
 
 `GET /v1/events?after_seq=<n>` returns the same thing as a page, for clients
 that only want to catch up (e.g. `agentring replies` when `serve` isn't

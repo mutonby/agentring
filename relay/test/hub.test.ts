@@ -44,7 +44,9 @@ afterEach(async () => {
 });
 
 async function createTenant(limits?: Record<string, number | null>) {
-  const r = await app.inject({ method: "POST", url: "/admin/v1/tenants", headers: ADMIN, payload: { agent_name: "Claude", limits } });
+  // Unlimited unless a test sets a limit (the admin API's own default is small and finite).
+  const all = { max_devices: null, call_seconds_per_month: null, messages_per_day: null, ...limits };
+  const r = await app.inject({ method: "POST", url: "/admin/v1/tenants", headers: ADMIN, payload: { agent_name: "Claude", limits: all } });
   expect(r.statusCode).toBe(201);
   const body = r.json() as { tenant: { tenant_id: string; base_url: string }; api_key: string };
   return { tid: body.tenant.tenant_id, apiKey: body.api_key, tenant: body.tenant, auth: { authorization: `Bearer ${body.api_key}` } };

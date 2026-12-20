@@ -129,12 +129,20 @@ export function pairingRoutes(app: FastifyInstance, ctx: Ctx): void {
       }
 
       const b = req.body;
+      const tokenHash = sha256(b.pairing_token).toString("hex");
+      const invalid = () => new ApiError(401, "invalid_pairing_token", "Pairing token is invalid, expired or already used");
+      // The token first, so only its holder learns whether the device limit is reached; it
+      // is consumed only once the limit allows the device. From here to the INSERT below
+      // nothing awaits, so no other request can use the same token in between.
+      const valid = db
+        .prepare("SELECT 1 FROM pairing_tokens WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?")
+        .get(tokenHash, now);
+      if (!valid) throw invalid();
       checkPair(db, ctx.limits());
-      // Atomically consume the token.
       const res = db
         .prepare("UPDATE pairing_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?")
-        .run(now, sha256(b.pairing_token).toString("hex"), now);
-      if (res.changes !== 1) throw new ApiError(401, "invalid_pairing_token", "Pairing token is invalid, expired or already used");
+        .run(now, tokenHash, now);
+      if (res.changes !== 1) throw invalid();
 
       const deviceId = newId("dev");
       const pushSecret = randomBytes(32).toString("base64url");

@@ -14,6 +14,7 @@ import { LiveKitServer, type LiveKitService } from "./livekit.js";
 import type { PushConfig } from "./protocol.js";
 import { type Limits, UNLIMITED } from "./quota.js";
 import { PushDispatcher } from "./push/dispatcher.js";
+import { pruneOld, RETENTION_EVERY_MS } from "./retention.js";
 import { ApnsProvider, type ApnsSender } from "./push/apns.js";
 import { FcmProvider } from "./push/fcm.js";
 import type { PushProvider } from "./push/push-provider.js";
@@ -173,7 +174,25 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Bu
   void provider?.prepare?.().catch((err: unknown) => app.log.warn({ err }, "push provider warm-up failed"));
   wsRoutes(app, ctx);
 
+  // Optional retention (off by default): now, then every hour while this relay or tenant is loaded.
+  let retention: NodeJS.Timeout | undefined;
+  if (cfg.retentionDays) {
+    const days = cfg.retentionDays;
+    const prune = () => {
+      try {
+        const n = pruneOld(db, days);
+        if (n.events || n.messages || n.calls) app.log.info({ ...n, days }, "old messages, events and calls deleted");
+      } catch (err) {
+        app.log.warn({ err }, "retention prune failed");
+      }
+    };
+    prune();
+    retention = setInterval(prune, RETENTION_EVERY_MS);
+    retention.unref();
+  }
+
   app.addHook("onClose", async () => {
+    clearInterval(retention);
     calls.stop();
     ctx.hub.closeAll();
     db.close();

@@ -16,17 +16,18 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { Duplex } from "node:stream";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import Fastify, { type FastifyBaseLogger, type FastifyInstance, type FastifyRequest } from "fastify";
+import Fastify, { type FastifyBaseLogger, type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { buildApp, type BuiltApp } from "../app.js";
 import { sha256 } from "../auth.js";
-import { type Config, trustedHops } from "../config.js";
+import { type Config, DEFAULT_HUB_RATE_BURST, DEFAULT_HUB_RATE_PER_S, trustedHops } from "../config.js";
 import { ApiError, notFound, unauthorized } from "../errors.js";
 import { newId, randomToken } from "../ids.js";
 import { LiveKitServer, type LiveKitService } from "../livekit.js";
 import { ApnsProvider, type ApnsSender } from "../push/apns.js";
 import { FcmProvider } from "../push/fcm.js";
 import type { PushProvider } from "../push/push-provider.js";
-import { type Limits, UNLIMITED, usage } from "../quota.js";
+import { DEFAULT_TENANT_LIMITS, type Limits, usage } from "../quota.js";
+import { TokenBuckets } from "../rate-limit.js";
 import { getVoice, offeredVoices, setVoice } from "../settings.js";
 import { createPairingToken, listDevices, revokeDevice } from "../routes/pairing.js";
 import { VERSION } from "../routes/system.js";
@@ -40,9 +41,29 @@ const SWEEP_EVERY_MS = 60_000;
 /** Agent tokens (admin API): default and maximum lifetime. */
 const AGENT_TOKEN_TTL_S = 600;
 const AGENT_TOKEN_MAX_TTL_S = 3600;
+/** Live agent tokens per tenant; issuing one more drops the oldest. */
+export const MAX_AGENT_TOKENS_PER_TENANT = 50;
+/** Failed admin authentications per source address: this many at once, then one per 6 s. */
+const ADMIN_FAIL_BURST = 10;
+const ADMIN_FAIL_PER_S = 1 / 6;
+/**
+ * The only admin routes the MCP server's scoped token may call (daemon/src/agentring/mcp_http.py):
+ * read a tenant, resolve an API key, and mint a short-lived agent token.
+ */
+const MCP_ROUTES = new Set([
+  "GET /admin/v1/tenants/:tid",
+  "POST /admin/v1/resolve-key",
+  "POST /admin/v1/tenants/:tid/agent-tokens",
+]);
 
 export interface HubOptions {
   adminToken: string;
+  /**
+   * Optional scoped token for the internet-facing MCP server (`AGENTRING_HUB_MCP_TOKEN`):
+   * accepted only on MCP_ROUTES, so a compromised MCP server can't create, change or
+   * delete tenants, rotate keys, pair phones or revoke them.
+   */
+  mcpToken?: string;
   logger?: boolean;
   pushProvider?: PushProvider;
   apnsSender?: ApnsSender;
@@ -68,24 +89,27 @@ const TID_PARAMS = {
   properties: { tid: { type: "string", pattern: TENANT_ID.source } },
 } as const;
 
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
+function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
   if (res.headersSent) {
     res.end();
     return;
   }
-  res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", ...headers });
   res.end(JSON.stringify(body));
 }
 
 const errorBody = (code: string, message: string) => ({ error: { code, message } });
 
-function rejectUpgrade(socket: Duplex, status: number, code: string, message: string): void {
+function rejectUpgrade(socket: Duplex, status: number, code: string, message: string, headers: Record<string, string> = {}): void {
   const body = JSON.stringify(errorBody(code, message));
+  const extra = Object.entries(headers).map(([k, v]) => `${k}: ${v}\r\n`).join("");
   socket.once("finish", () => socket.destroy());
   socket.end(
-    `HTTP/1.1 ${status} ${code}\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`,
+    `HTTP/1.1 ${status} ${code}\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(body)}\r\n${extra}connection: close\r\n\r\n${body}`,
   );
 }
+
+type RouteError = { status: number; code: string; message: string; headers?: Record<string, string> };
 
 export class Hub {
   readonly registry: Registry;
@@ -95,6 +119,10 @@ export class Hub {
    * them, like rotating the tenant's key or deleting the tenant does.
    */
   private readonly agentTokens = new Map<string, { tenantId: string; expiresAt: number }>();
+  /** The same tokens' hashes by tenant, oldest first, at most MAX_AGENT_TOKENS_PER_TENANT each. */
+  private readonly agentTokensByTenant = new Map<string, Set<string>>();
+  /** Requests (and WebSocket upgrades) per tenant: one tenant must not starve the process. */
+  readonly rate: TokenBuckets;
   private readonly provider?: PushProvider;
   private readonly apns?: ApnsSender;
   private readonly livekit?: LiveKitService;
@@ -109,6 +137,7 @@ export class Hub {
     this.provider = opts.pushProvider ?? (cfg.fcm ? new FcmProvider(cfg.fcm.serviceAccountFile, cfg.fcm.apiBase) : undefined);
     this.apns = opts.apnsSender ?? (cfg.apns ? new ApnsProvider(cfg.apns) : undefined);
     this.livekit = opts.livekit ?? (cfg.livekit ? new LiveKitServer(cfg.livekit) : undefined);
+    this.rate = new TokenBuckets(cfg.hubRatePerS ?? DEFAULT_HUB_RATE_PER_S, cfg.hubRateBurst ?? DEFAULT_HUB_RATE_BURST);
   }
 
   baseUrl(tenantId: string): string {
@@ -176,6 +205,7 @@ export class Hub {
   async sweep(now = Date.now()): Promise<void> {
     const idleMs = this.opts.idleUnloadMs ?? IDLE_UNLOAD_MS;
     this.pruneAgentTokens(now);
+    this.rate.prune(now);
     for (const [id, p] of [...this.loaded]) {
       const t = await p.catch(() => undefined);
       if (!t) continue;
@@ -215,6 +245,7 @@ export class Hub {
       agent_name: t.record.agent_name,
       limits: t.record.limits,
       disabled: t.record.disabled,
+      priority: t.record.priority,
       created_at: t.record.created_at,
       usage: usage(t.built.ctx.db),
       voice: getVoice(t.built.ctx.db),
@@ -223,21 +254,21 @@ export class Hub {
     };
   }
 
-  async create(agentName: string, limits: Limits): Promise<{ tenant: ReturnType<Hub["view"]>; api_key: string }> {
+  async create(agentName: string, limits: Limits, priority = false): Promise<{ tenant: ReturnType<Hub["view"]>; api_key: string }> {
     const id = newId("tnt");
-    const { apiKey } = this.registry.create(id, agentName, limits);
+    const { apiKey } = this.registry.create(id, agentName, limits, priority);
     const t = (await this.tenant(id))!;
     return { tenant: this.view(t), api_key: apiKey };
   }
 
   async update(
     t: Tenant,
-    patch: { agent_name?: string; limits?: Partial<Limits>; disabled?: boolean; voice?: string | null },
+    patch: { agent_name?: string; limits?: Partial<Limits>; disabled?: boolean; priority?: boolean; voice?: string | null },
   ): Promise<void> {
     // First, so a bad voice changes nothing else.
     if (patch.voice !== undefined) setVoice(t.built.ctx.db, patch.voice, offeredVoices(this.cfg));
     const limits = patch.limits ? { ...t.record.limits, ...patch.limits } : undefined;
-    this.registry.update(t.record.tenant_id, { agent_name: patch.agent_name, limits, disabled: patch.disabled });
+    this.registry.update(t.record.tenant_id, { agent_name: patch.agent_name, limits, disabled: patch.disabled, priority: patch.priority });
     t.record = this.registry.get(t.record.tenant_id)!;
     if (limits) t.built.ctx.calls?.limitsChanged();
     if (patch.agent_name !== undefined) t.built.ctx.cfg.agentName = patch.agent_name;
@@ -254,11 +285,39 @@ export class Hub {
    * tenant, e.g. a "send a test message" button, through the relay API or `mcp-http`.
    */
   issueAgentToken(tenantId: string, ttlS = AGENT_TOKEN_TTL_S): { agent_token: string; expires_at: number } {
-    this.pruneAgentTokens();
+    const now = Date.now();
+    let mine = this.agentTokensByTenant.get(tenantId);
+    if (!mine) this.agentTokensByTenant.set(tenantId, (mine = new Set()));
+    // Only this tenant's tokens (at most MAX_AGENT_TOKENS_PER_TENANT): the sweeper prunes the rest.
+    for (const h of mine) {
+      const e = this.agentTokens.get(h);
+      if (!e || e.expiresAt <= now) this.forgetAgentToken(h);
+    }
+    // Over the cap, the oldest goes: a caller minting tokens in a loop only displaces its own.
+    for (const h of mine) {
+      if (mine.size < MAX_AGENT_TOKENS_PER_TENANT) break;
+      this.forgetAgentToken(h);
+    }
     const token = randomToken("at");
-    const expiresAt = Date.now() + Math.min(ttlS, AGENT_TOKEN_MAX_TTL_S) * 1000;
-    this.agentTokens.set(sha256(token).toString("hex"), { tenantId, expiresAt });
+    const hash = sha256(token).toString("hex");
+    const expiresAt = now + Math.min(ttlS, AGENT_TOKEN_MAX_TTL_S) * 1000;
+    this.agentTokens.set(hash, { tenantId, expiresAt });
+    mine.add(hash);
     return { agent_token: token, expires_at: expiresAt };
+  }
+
+  /** Live agent tokens of a tenant (tests, metrics). */
+  agentTokenCount(tenantId: string): number {
+    return this.agentTokensByTenant.get(tenantId)?.size ?? 0;
+  }
+
+  private forgetAgentToken(hash: string): void {
+    const e = this.agentTokens.get(hash);
+    this.agentTokens.delete(hash);
+    if (!e) return;
+    const mine = this.agentTokensByTenant.get(e.tenantId);
+    mine?.delete(hash);
+    if (mine?.size === 0) this.agentTokensByTenant.delete(e.tenantId);
   }
 
   /** The tenant an agent token belongs to, while it is valid. */
@@ -279,11 +338,13 @@ export class Hub {
   }
 
   private revokeAgentTokens(tenantId: string): void {
-    for (const [h, e] of this.agentTokens) if (e.tenantId === tenantId) this.agentTokens.delete(h);
+    for (const h of this.agentTokensByTenant.get(tenantId) ?? []) this.agentTokens.delete(h);
+    this.agentTokensByTenant.delete(tenantId);
   }
 
+  /** Drops expired agent tokens; run by the sweeper, once a minute. */
   private pruneAgentTokens(now = Date.now()): void {
-    for (const [h, e] of this.agentTokens) if (e.expiresAt <= now) this.agentTokens.delete(h);
+    for (const [h, e] of this.agentTokens) if (e.expiresAt <= now) this.forgetAgentToken(h);
   }
 
   rotateKey(t: Tenant): string {
@@ -292,6 +353,7 @@ export class Hub {
     this.revokeAgentTokens(t.record.tenant_id);
     // A pairing token minted with the old key must not outlive it.
     t.built.ctx.db.prepare("DELETE FROM pairing_tokens WHERE used_at IS NULL").run();
+    // Every socket opened with the old key or an agent token, also those still replaying.
     t.built.ctx.hub.disconnectAgent();
     return apiKey;
   }
@@ -308,12 +370,17 @@ export class Hub {
   }
 
   /** Resolves `/t/{tid}/...` to a loaded, enabled tenant, or answers the error itself. */
-  private async route(url: string | undefined): Promise<{ t: Tenant; rest: string } | { status: number; code: string; message: string } | null> {
+  private async route(url: string | undefined): Promise<{ t: Tenant; rest: string } | RouteError | null> {
     const m = url?.match(TENANT_PATH);
     if (!m) return null;
     const record = this.registry.get(m[1]!);
     if (!record) return { status: 404, code: "not_found", message: "Tenant not found" };
     if (record.disabled) return { status: 403, code: "tenant_disabled", message: "This account is disabled" };
+    // Before loading the tenant; only existing tenants get a bucket, so the map stays small.
+    const wait = this.rate.take(record.tenant_id);
+    if (wait > 0) {
+      return { status: 429, code: "rate_limited", message: "Too many requests; slow down", headers: { "retry-after": String(wait) } };
+    }
     const t = await this.tenant(m[1]!);
     if (!t) return { status: 404, code: "not_found", message: "Tenant not found" };
     return { t, rest: (m[2] || "/") + (m[3] ?? "") };
@@ -328,7 +395,7 @@ export class Hub {
       return sendJson(res, 500, errorBody("internal", "Internal error"));
     }
     if (r === null) return fallback(req, res);
-    if ("status" in r) return sendJson(res, r.status, errorBody(r.code, r.message));
+    if ("status" in r) return sendJson(res, r.status, errorBody(r.code, r.message), r.headers);
     req.url = r.rest;
     r.t.built.app.routing(req, res);
   }
@@ -342,7 +409,7 @@ export class Hub {
       return rejectUpgrade(socket, 500, "internal", "Internal error");
     }
     if (r === null) return rejectUpgrade(socket, 404, "not_found", "Not found");
-    if ("status" in r) return rejectUpgrade(socket, r.status, r.code, r.message);
+    if ("status" in r) return rejectUpgrade(socket, r.status, r.code, r.message, r.headers);
     req.url = r.rest;
     r.t.built.app.server.emit("upgrade", req, socket, head);
   }
@@ -364,8 +431,14 @@ const hashToken = (s: string) => createHash("sha256").update(s).digest();
 /** Builds the hub: its Fastify app (admin API, webhook, health) wrapped around the tenant router. */
 export async function buildHub(cfg: Config, opts: HubOptions): Promise<{ app: FastifyInstance; hub: Hub }> {
   if (opts.adminToken.length < 32) throw new Error("The hub admin token must be at least 32 characters");
+  if (opts.mcpToken !== undefined) {
+    if (opts.mcpToken.length < 32) throw new Error("The hub MCP token must be at least 32 characters");
+    if (opts.mcpToken === opts.adminToken) throw new Error("The hub MCP token must differ from the admin token");
+  }
   const hub = new Hub(cfg, opts);
   const adminHash = hashToken(opts.adminToken);
+  const mcpHash = opts.mcpToken !== undefined ? hashToken(opts.mcpToken) : undefined;
+  const adminFailures = new TokenBuckets(ADMIN_FAIL_PER_S, ADMIN_FAIL_BURST, 10_000);
 
   const app = Fastify({
     logger: opts.logger ?? true,
@@ -400,11 +473,39 @@ export async function buildHub(cfg: Config, opts: HubOptions): Promise<{ app: Fa
   app.get("/healthz", async () => ({ ok: true, hub: true, version: VERSION }));
 
   // ---------- admin API (control plane, internal network only) ----------
-  const admin = async (req: FastifyRequest) => {
+  const admin = async (req: FastifyRequest, reply: FastifyReply) => {
     // Like the LiveKit webhook: anything that came through the public proxy is turned away.
     if (req.headers["x-forwarded-for"] !== undefined) throw notFound("Route");
+    // The admin API is internal: the peer address is the caller (no proxy to trust).
+    const source = req.socket.remoteAddress ?? "unknown";
+    const wait = adminFailures.wait(source);
+    if (wait > 0) {
+      reply.header("retry-after", String(wait));
+      throw new ApiError(429, "rate_limited", "Too many failed admin authentications; try again later");
+    }
     const m = req.headers.authorization?.match(/^Bearer\s+(\S+)$/i);
-    if (!m || !timingSafeEqual(hashToken(m[1]!), adminHash)) throw unauthorized();
+    const given = m ? hashToken(m[1]!) : undefined;
+    // Both compared every time, in constant time, so timing doesn't tell which one matched.
+    const isAdmin = given !== undefined && timingSafeEqual(given, adminHash);
+    const isMcp = given !== undefined && mcpHash !== undefined && timingSafeEqual(given, mcpHash);
+    // The MCP token on any other route fails exactly like a wrong token.
+    if (isAdmin || (isMcp && MCP_ROUTES.has(`${req.method} ${req.routeOptions.url}`))) return;
+    adminFailures.take(source);
+    req.log.warn(
+      { source, method: req.method, route: req.routeOptions.url, credential: m ? (isMcp ? "mcp_token_out_of_scope" : "wrong") : "missing" },
+      "admin authentication failed",
+    );
+    throw unauthorized();
+  };
+  /** Mutating admin calls, for the audit trail (no secrets: route and tenant only). */
+  const QUIET = new Set(["POST /admin/v1/resolve-key", "POST /admin/v1/tenants/:tid/agent-tokens"]);
+  const audit = async (req: FastifyRequest, reply: FastifyReply) => {
+    const route = `${req.method} ${req.routeOptions.url}`;
+    if (req.method === "GET" || reply.statusCode >= 400) return;
+    const tenant = (req.params as { tid?: string } | undefined)?.tid;
+    const entry = { method: req.method, route: req.routeOptions.url, status: reply.statusCode, ...(tenant ? { tenant } : {}) };
+    if (QUIET.has(route)) req.log.debug(entry, "admin call");
+    else req.log.info(entry, "admin call");
   };
   const mustTenant = async (tid: string) => {
     const t = await hub.tenant(tid);
@@ -413,22 +514,25 @@ export async function buildHub(cfg: Config, opts: HubOptions): Promise<{ app: Fa
   };
 
   app.register(async (scope) => {
-    scope.addHook("preHandler", admin);
+    // onRequest: authenticate before the body is parsed or validated.
+    scope.addHook("onRequest", admin);
+    scope.addHook("onResponse", audit);
 
-    scope.post<{ Body: { agent_name?: string; limits?: Partial<Limits> } | undefined }>(
+    scope.post<{ Body: { agent_name?: string; limits?: Partial<Limits>; priority?: boolean } | undefined }>(
       "/admin/v1/tenants",
       {
         schema: {
           body: {
             type: ["object", "null"],
             additionalProperties: false,
-            properties: { agent_name: AGENT_NAME, limits: LIMITS_SCHEMA },
+            properties: { agent_name: AGENT_NAME, limits: LIMITS_SCHEMA, priority: { type: "boolean" } },
           },
         },
       },
       async (req, reply) => {
         const body = req.body ?? {};
-        const created = await hub.create(body.agent_name ?? cfg.agentName, { ...UNLIMITED, ...body.limits });
+        // Limits left out get the small defaults, never "unlimited": pass null to lift one.
+        const created = await hub.create(body.agent_name ?? cfg.agentName, { ...DEFAULT_TENANT_LIMITS, ...body.limits }, body.priority ?? false);
         req.log.info({ tenant: created.tenant.tenant_id }, "tenant created");
         return reply.code(201).send(created);
       },
@@ -440,7 +544,7 @@ export async function buildHub(cfg: Config, opts: HubOptions): Promise<{ app: Fa
 
     scope.patch<{
       Params: { tid: string };
-      Body: { agent_name?: string; limits?: Partial<Limits>; disabled?: boolean; voice?: string | null };
+      Body: { agent_name?: string; limits?: Partial<Limits>; disabled?: boolean; priority?: boolean; voice?: string | null };
     }>(
       "/admin/v1/tenants/:tid",
       {
@@ -453,6 +557,7 @@ export async function buildHub(cfg: Config, opts: HubOptions): Promise<{ app: Fa
               agent_name: AGENT_NAME,
               limits: LIMITS_SCHEMA,
               disabled: { type: "boolean" },
+              priority: { type: "boolean" },
               voice: { type: ["string", "null"], maxLength: 40 },
             },
           },
@@ -467,7 +572,6 @@ export async function buildHub(cfg: Config, opts: HubOptions): Promise<{ app: Fa
 
     scope.post<{ Params: { tid: string } }>("/admin/v1/tenants/:tid/api-key", { schema: { params: TID_PARAMS } }, async (req) => {
       const t = await mustTenant(req.params.tid);
-      req.log.info({ tenant: t.record.tenant_id }, "tenant API key rotated");
       return { api_key: hub.rotateKey(t) };
     });
 
@@ -509,7 +613,6 @@ export async function buildHub(cfg: Config, opts: HubOptions): Promise<{ app: Fa
       },
       async (req, reply) => {
         const t = await mustTenant(req.params.tid);
-        req.log.info({ tenant: t.record.tenant_id }, "agent token issued");
         return reply.code(201).send(hub.issueAgentToken(t.record.tenant_id, req.body?.ttl_s ?? AGENT_TOKEN_TTL_S));
       },
     );

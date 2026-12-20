@@ -96,7 +96,9 @@ export interface paths {
          * Redeem a pairing token and register a device.
          * @description Unauthenticated; the pairing token is the credential. The token is
          *     consumed on success. Invalid, expired and already-used tokens all
-         *     return 401 `invalid_pairing_token`. Rate limited per IP.
+         *     return 401 `invalid_pairing_token`. The token is checked before the
+         *     plan's device limit, so only a valid token can get `402`, and a token
+         *     refused with `402` is not consumed. Rate limited per IP.
          */
         post: operations["pair"];
         delete?: never;
@@ -1038,9 +1040,11 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description `rate_limited` */
+        /** @description `rate_limited`: too many requests (hub mode: the tenant's request rate), pairing attempts from this address, or unanswered calls on a metered plan. */
         RateLimited: {
             headers: {
+                /** @description Seconds to wait before retrying (sent by the hub's per-tenant limit). */
+                "Retry-After"?: number;
                 [name: string]: unknown;
             };
             content: {
@@ -1112,6 +1116,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            429: components["responses"]["RateLimited"];
         };
     };
     updateSettings: {
@@ -1139,6 +1144,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
         };
     };
     createPairingToken: {
@@ -1167,6 +1173,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            429: components["responses"]["RateLimited"];
         };
     };
     pair: {
@@ -1221,6 +1228,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            429: components["responses"]["RateLimited"];
         };
     };
     updateApnsTokens: {
@@ -1245,6 +1253,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            429: components["responses"]["RateLimited"];
         };
     };
     listDevices: {
@@ -1270,6 +1279,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            429: components["responses"]["RateLimited"];
         };
     };
     revokeDevice: {
@@ -1293,6 +1303,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
         };
     };
     listCalls: {
@@ -1320,6 +1331,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            429: components["responses"]["RateLimited"];
         };
     };
     createCall: {
@@ -1398,6 +1410,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
         };
     };
     reportRinging: {
@@ -1420,6 +1433,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
         };
     };
     reportUnavailable: {
@@ -1450,6 +1464,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
         };
     };
     acceptCall: {
@@ -1476,6 +1491,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["InvalidState"];
+            429: components["responses"]["RateLimited"];
         };
     };
     joinCall: {
@@ -1518,6 +1534,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            429: components["responses"]["RateLimited"];
             /** @description `calls_unavailable` (LiveKit is not configured on this relay). */
             503: {
                 headers: {
@@ -1553,6 +1570,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["InvalidState"];
+            429: components["responses"]["RateLimited"];
         };
     };
     endCall: {
@@ -1578,6 +1596,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
         };
     };
     livekitWebhook: {
@@ -1632,6 +1651,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            429: components["responses"]["RateLimited"];
         };
     };
     postMessage: {
@@ -1659,6 +1679,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             402: components["responses"]["QuotaExceeded"];
+            429: components["responses"]["RateLimited"];
         };
     };
     getMessage: {
@@ -1683,6 +1704,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
         };
     };
     markMessageRead: {
@@ -1705,6 +1727,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
         };
     };
     listEvents: {
@@ -1740,6 +1763,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            429: components["responses"]["RateLimited"];
         };
     };
     eventStream: {
@@ -1761,6 +1785,7 @@ export interface operations {
                 content?: never;
             };
             401: components["responses"]["Unauthorized"];
+            429: components["responses"]["RateLimited"];
         };
     };
 }

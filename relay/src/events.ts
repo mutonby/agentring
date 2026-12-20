@@ -98,9 +98,10 @@ export class EventLog {
     return { events, lastSeq: this.lastSeq(), hasMore, nextAfterSeq };
   }
 
+  /** The last `seq` handed out, also when retention has since deleted that event. */
   lastSeq(): number {
-    const row = this.db.prepare("SELECT MAX(seq) AS s FROM events").get() as { s: number | null };
-    return row.s ?? 0;
+    const row = this.db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'events'").get() as { seq: number } | undefined;
+    return Number(row?.seq ?? 0);
   }
 
   subscribe(sub: Subscriber): () => void {

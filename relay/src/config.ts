@@ -34,7 +34,16 @@ export interface Config {
   voices?: VoiceOption[];
   /** URL template of voice samples, with `{voice}` and `{lang}` (`AGENTRING_VOICE_SAMPLE_URL`). */
   voiceSampleUrl?: string;
+  /** Delete messages, events and finished calls older than this many days (`AGENTRING_RETENTION_DAYS`); off when unset. */
+  retentionDays?: number;
+  /** Hub mode: requests per second each tenant may make on average (`AGENTRING_HUB_RATE_PER_S`; 0 = no limit). */
+  hubRatePerS?: number;
+  /** Hub mode: how many requests a tenant may make at once above that rate (`AGENTRING_HUB_RATE_BURST`). */
+  hubRateBurst?: number;
 }
+
+export const DEFAULT_HUB_RATE_PER_S = 20;
+export const DEFAULT_HUB_RATE_BURST = 100;
 
 export interface VoiceOption {
   id: string;
@@ -125,6 +134,18 @@ export function parseVoices(value: string): VoiceOption[] {
   return out;
 }
 
+function wholeNumber(name: string, value: string, min: number): number {
+  if (!/^\d+$/.test(value) || Number(value) < min) throw new Error(`${name} must be a whole number of at least ${min} (got ${value})`);
+  return Number(value);
+}
+
+/** `AGENTRING_RETENTION_DAYS`: unset or 0 = keep everything (the default). */
+export function retentionDays(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  const days = wholeNumber("AGENTRING_RETENTION_DAYS", value, 0);
+  return days === 0 ? undefined : days;
+}
+
 export function voiceSampleUrl(value: string | undefined): string | undefined {
   if (value === undefined) return undefined;
   if (!value.startsWith("https://") || !value.includes("{voice}")) {
@@ -213,6 +234,9 @@ export function loadConfig(): Config {
     livekit,
     voices: parseVoices(env("AGENTRING_VOICES", "")!),
     voiceSampleUrl: voiceSampleUrl(env("AGENTRING_VOICE_SAMPLE_URL")),
+    retentionDays: retentionDays(env("AGENTRING_RETENTION_DAYS")),
+    hubRatePerS: wholeNumber("AGENTRING_HUB_RATE_PER_S", env("AGENTRING_HUB_RATE_PER_S", String(DEFAULT_HUB_RATE_PER_S))!, 0),
+    hubRateBurst: wholeNumber("AGENTRING_HUB_RATE_BURST", env("AGENTRING_HUB_RATE_BURST", String(DEFAULT_HUB_RATE_BURST))!, 1),
   };
 }
 

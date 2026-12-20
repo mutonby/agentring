@@ -44,10 +44,31 @@ file, relay id, JWT secret, API key, event log, calls) mounted under a path:
   ringing or active call, so their timers keep running.
 - **Disabled tenant:** every tenant request gets `403 tenant_disabled`.
 - **No tenant-less API:** `/v1/*` (other than the LiveKit webhook) answers 404 in hub mode.
+- **Request rate per tenant:** every request and WebSocket upgrade under `/t/{tenant_id}`
+  takes a token from that tenant's bucket (`AGENTRING_HUB_RATE_BURST`, default 100,
+  refilled at `AGENTRING_HUB_RATE_PER_S`, default 20 per second; `0` = no limit). An empty
+  bucket gets `429 rate_limited` with `Retry-After` (seconds) before the request reaches
+  the tenant. Unauthenticated requests (e.g. `POST /v1/pair`) count against the tenant
+  they name too; only existing tenants get a bucket.
+- **Retention (optional):** `AGENTRING_RETENTION_DAYS=N` deletes messages, events and
+  finished calls older than N days, when a tenant loads and then hourly while it is
+  loaded (also on a self-hosted relay). Calls answered in the current UTC month are kept
+  until the month is over (they count against `call_seconds_per_month`). Unset or `0`
+  (the default) keeps everything.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AGENTRING_HUB_RATE_PER_S` | `20` | Requests per second a tenant may make on average (`0` = no limit) |
+| `AGENTRING_HUB_RATE_BURST` | `100` | Requests a tenant may make at once |
+| `AGENTRING_RETENTION_DAYS` | unset (off) | Delete messages, events and finished calls older than this |
+| `AGENTRING_HUB_MCP_TOKEN_FILE` / `AGENTRING_HUB_MCP_TOKEN` | unset | Scoped admin token for `mcp-http` (see [Admin API](#admin-api)) |
 
 ### Limits (quotas)
 
-Per tenant, set by the admin API; `null` = unlimited (the default).
+Per tenant, set by the admin API; `null` = unlimited. A tenant created without
+`limits`, or without some of them, gets small finite defaults for the missing ones:
+`{max_devices: 1, call_seconds_per_month: 600, messages_per_day: 100}`. To lift a limit,
+send `null` for it explicitly. (The control plane always sends all three.)
 
 | Limit | Enforced at | Error |
 |---|---|---|
@@ -79,19 +100,36 @@ plane on an internal network: requests that came through the public proxy
 (`X-Forwarded-For` present) get 404, like the LiveKit webhook. Errors use the relay's
 `{"error": {"code", "message"}}` shape.
 
+- **Scoped MCP token (optional):** `AGENTRING_HUB_MCP_TOKEN_FILE` or
+  `AGENTRING_HUB_MCP_TOKEN` (at least 32 characters, different from the admin token) is
+  accepted only on the three calls `agentring mcp-http` makes:
+  `GET /admin/v1/tenants/{tid}`, `POST /admin/v1/resolve-key` and
+  `POST /admin/v1/tenants/{tid}/agent-tokens`. Every other admin route answers it like a
+  wrong token (`401 unauthorized`). Give `mcp-http` this token as its
+  `AGENTRING_HUB_ADMIN_TOKEN_FILE` / `AGENTRING_HUB_ADMIN_TOKEN` (no daemon change), so
+  the internet-facing MCP server can't create, change or delete tenants, rotate keys,
+  pair phones or revoke them; keep the full admin token for the control plane only.
+- **Failed authentication** is logged (`warn`, with the source address and route,
+  never the token) and limited per source address: after 10 failures, one more attempt
+  every 6 s; meanwhile every request from that address, even with the right token, gets
+  `429 rate_limited` with `Retry-After`. The admin API authenticates before parsing the
+  body.
+- **Audit log:** successful mutating calls are logged at `info` with method, route,
+  status and tenant id (no keys or tokens); `resolve-key` and `agent-tokens` at `debug`.
+
 ```
 Limits  = { max_devices: int|null, call_seconds_per_month: int|null, messages_per_day: int|null }
 Usage   = { month: "2026-11", call_seconds: int, calls: int, messages_today: int, devices: int }
-Tenant  = { tenant_id, base_url, agent_name, limits: Limits, disabled: bool, created_at: ms, usage: Usage,
+Tenant  = { tenant_id, base_url, agent_name, limits: Limits, disabled: bool, priority: bool, created_at: ms, usage: Usage,
             voice: string|null, voices?: VoiceOption[] }   # voices: AGENTRING_VOICES, when set
 ```
 
 | Method & path | Body | Response |
 |---|---|---|
-| `POST /admin/v1/tenants` | `{agent_name?, limits?}` | `201 {tenant: Tenant, api_key}` — the key is shown only here and on rotation |
+| `POST /admin/v1/tenants` | `{agent_name?, limits?, priority?}` | `201 {tenant: Tenant, api_key}` — the key is shown only here and on rotation |
 | `GET /admin/v1/tenants/{tid}` | | `200 Tenant` |
-| `PATCH /admin/v1/tenants/{tid}` | `{agent_name?, limits?, disabled?, voice?}` (limits merge per field; `voice`: one of `voices`, or null for the default) | `200 Tenant` |
-| `POST /admin/v1/tenants/{tid}/api-key` | | `200 {api_key}` (old key stops working at once) |
+| `PATCH /admin/v1/tenants/{tid}` | `{agent_name?, limits?, disabled?, priority?, voice?}` (limits merge per field; `voice`: one of `voices`, or null for the default) | `200 Tenant` |
+| `POST /admin/v1/tenants/{tid}/api-key` | | `200 {api_key}` (old key and its agent tokens stop working at once; every agent WebSocket, also one still replaying history, is closed with 4401) |
 | `DELETE /admin/v1/tenants/{tid}` | | `204` (data deleted) |
 | `POST /admin/v1/tenants/{tid}/pairing-tokens` | `{ttl_s?}` | `201 PairingToken` (same shape as `/v1/pairing-tokens`) |
 | `POST /admin/v1/tenants/{tid}/agent-tokens` | `{ttl_s?}` (30–3600, default 600) | `201 {agent_token: "at_…", expires_at: ms}` |
@@ -99,11 +137,18 @@ Tenant  = { tenant_id, base_url, agent_name, limits: Limits, disabled: bool, cre
 | `DELETE /admin/v1/tenants/{tid}/devices/{device_id}` | | `204` |
 | `POST /admin/v1/resolve-key` | `{api_key}` (an API key or an agent token) | `200 {tenant_id, base_url}` (plus `expires_at: ms` for an agent token), `404 not_found`, or `403 tenant_disabled` |
 
+**Priority** (`priority`, default `false`; tenants from before the field have `false`)
+marks a tenant for the reserved voice slots of `mcp-http`. Only the full admin token can
+set it (create or `PATCH`); the scoped MCP token can only read it with `GET`.
+The control plane sets `priority: true` on paying tenants; `mcp-http` keeps
+`AGENTRING_MCP_RESERVED_PRIORITY_CALLS` (default 1) of its `AGENTRING_MCP_MAX_CALLS` for them.
+
 **Agent tokens** let the control plane act as a tenant's agent without keeping its API
 key (e.g. "send me a test message" / "call me now" buttons): `Authorization: Bearer at_…`
 works on the tenant's relay API and on `agentring mcp-http` exactly like the key, quotas
 included, until it expires. Only their SHA-256 is kept, in memory: rotating the key,
-deleting the tenant or restarting the relay revokes them.
+deleting the tenant or restarting the relay revokes them. A tenant has at most 50 live
+agent tokens; issuing another drops its oldest.
 
 ## Remote MCP server
 

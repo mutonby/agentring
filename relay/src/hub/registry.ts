@@ -10,6 +10,8 @@ export interface TenantRecord {
   agent_name: string;
   limits: Limits;
   disabled: boolean;
+  /** Gets the reserved voice slots on the shared MCP server (set by the control plane). */
+  priority: boolean;
   created_at: number;
 }
 
@@ -19,6 +21,7 @@ interface Row {
   agent_name: string;
   limits: string;
   disabled: number;
+  priority: number;
   created_at: number;
 }
 
@@ -33,6 +36,10 @@ const MIGRATIONS = [
     created_at INTEGER NOT NULL
   );
   `,
+  `
+  -- Priority tenants get the reserved voice slots (existing tenants: no priority).
+  ALTER TABLE tenants ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 const fromRow = (r: Row): TenantRecord => ({
@@ -41,6 +48,7 @@ const fromRow = (r: Row): TenantRecord => ({
   agent_name: r.agent_name,
   limits: { ...UNLIMITED, ...(JSON.parse(r.limits) as Partial<Limits>) },
   disabled: r.disabled !== 0,
+  priority: r.priority !== 0,
   created_at: r.created_at,
 });
 
@@ -64,16 +72,19 @@ export class Registry {
     return r && fromRow(r);
   }
 
-  create(tenantId: string, agentName: string, limits: Limits): { record: TenantRecord; apiKey: string } {
+  create(tenantId: string, agentName: string, limits: Limits, priority = false): { record: TenantRecord; apiKey: string } {
     const apiKey = randomToken("ak");
     const now = Date.now();
     this.db
-      .prepare("INSERT INTO tenants (tenant_id, api_key_hash, agent_name, limits, created_at) VALUES (?, ?, ?, ?, ?)")
-      .run(tenantId, sha256(apiKey).toString("hex"), agentName, JSON.stringify(limits), now);
+      .prepare("INSERT INTO tenants (tenant_id, api_key_hash, agent_name, limits, priority, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(tenantId, sha256(apiKey).toString("hex"), agentName, JSON.stringify(limits), priority ? 1 : 0, now);
     return { record: this.get(tenantId)!, apiKey };
   }
 
-  update(tenantId: string, patch: { agent_name?: string; limits?: Limits; disabled?: boolean }): void {
+  update(tenantId: string, patch: { agent_name?: string; limits?: Limits; disabled?: boolean; priority?: boolean }): void {
+    if (patch.priority !== undefined) {
+      this.db.prepare("UPDATE tenants SET priority = ? WHERE tenant_id = ?").run(patch.priority ? 1 : 0, tenantId);
+    }
     if (patch.agent_name !== undefined) {
       this.db.prepare("UPDATE tenants SET agent_name = ? WHERE tenant_id = ?").run(patch.agent_name, tenantId);
     }

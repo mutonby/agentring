@@ -24,6 +24,8 @@ jobs:
         working-directory: relay
         run: |
           npm ci --no-audit --no-fund
+          # Runtime dependencies only: a high or critical advisory fails the build.
+          npm audit --omit=dev --audit-level=high
           npm run typecheck
           npm test
           npm run build

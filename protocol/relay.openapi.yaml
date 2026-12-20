@@ -13,6 +13,10 @@ info:
     - IDs are prefixed ULIDs (`dev_`, `call_`, `msg_`, `evt_`, `rly_`).
     - Timestamps are integer milliseconds since the Unix epoch (UTC).
     - Errors use the `Error` schema.
+    - On a hosted relay (hub mode, docs/cloud.md) every request and WebSocket
+      upgrade under a tenant counts against that tenant's request rate; over it
+      the hub answers `429 rate_limited` with `Retry-After` (seconds) before the
+      request reaches the tenant. A self-hosted relay has no such limit.
 servers:
   - url: https://relay.example.com
 tags:
@@ -54,6 +58,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Status" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
 
   /v1/settings:
     patch:
@@ -79,6 +84,7 @@ paths:
               schema: { $ref: "#/components/schemas/Settings" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
   /v1/pairing-tokens:
@@ -111,6 +117,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/PairingToken" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
 
   /v1/pair:
     post:
@@ -120,7 +127,9 @@ paths:
       description: |
         Unauthenticated; the pairing token is the credential. The token is
         consumed on success. Invalid, expired and already-used tokens all
-        return 401 `invalid_pairing_token`. Rate limited per IP.
+        return 401 `invalid_pairing_token`. The token is checked before the
+        plan's device limit, so only a valid token can get `402`, and a token
+        refused with `402` is not consumed. Rate limited per IP.
       security: []
       requestBody:
         required: true
@@ -158,6 +167,7 @@ paths:
         "204": { description: Updated. }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
 
   /v1/device/apns:
     post:
@@ -179,6 +189,7 @@ paths:
         "204": { description: Updated. }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
 
   /v1/devices:
     get:
@@ -203,6 +214,7 @@ paths:
                     type: array
                     items: { $ref: "#/components/schemas/Device" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
 
   /v1/devices/{device_id}:
     parameters:
@@ -219,6 +231,7 @@ paths:
       responses:
         "204": { description: Revoked (idempotent). }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
 
@@ -294,6 +307,7 @@ paths:
                     type: array
                     items: { $ref: "#/components/schemas/Call" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
 
   /v1/calls/{call_id}:
     parameters:
@@ -310,6 +324,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Call" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
         "404": { $ref: "#/components/responses/NotFound" }
 
   /v1/calls/{call_id}/ringing:
@@ -323,6 +338,7 @@ paths:
       responses:
         "204": { description: Recorded (idempotent; ignored if no longer ringing). }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
         "404": { $ref: "#/components/responses/NotFound" }
 
   /v1/calls/{call_id}/unavailable:
@@ -354,6 +370,7 @@ paths:
         "204": { description: Recorded (idempotent; ignored if this phone is no longer ringing). }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
 
@@ -379,6 +396,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/CallWithJoin" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/InvalidState" }
@@ -407,6 +425,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/CallWithJoin" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
         "403":
           description: "`forbidden` (not an agent call, or a targeted call this phone is not in)."
           content:
@@ -443,6 +462,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Call" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/InvalidState" }
@@ -468,6 +488,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Call" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
 
@@ -511,6 +532,7 @@ paths:
         "402": { $ref: "#/components/responses/QuotaExceeded" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
     get:
       tags: [messages]
       operationId: listMessages
@@ -543,6 +565,7 @@ paths:
                     items: { $ref: "#/components/schemas/Message" }
                   has_more: { type: boolean }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
 
   /v1/messages/{msg_id}:
     parameters:
@@ -559,6 +582,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Message" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
         "404": { $ref: "#/components/responses/NotFound" }
 
   /v1/messages/{msg_id}/read:
@@ -572,6 +596,7 @@ paths:
       responses:
         "204": { description: Marked (idempotent). }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
         "404": { $ref: "#/components/responses/NotFound" }
 
   /v1/events:
@@ -608,6 +633,7 @@ paths:
                     type: integer
                     minimum: 0
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
 
   /v1/ws:
     get:
@@ -630,6 +656,7 @@ paths:
         "101":
           description: Switching protocols. Frames follow `#/components/schemas/Event`.
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
 
 components:
   securitySchemes:
@@ -703,7 +730,13 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     RateLimited:
-      description: "`rate_limited`"
+      description: >-
+        `rate_limited`: too many requests (hub mode: the tenant's request rate), pairing
+        attempts from this address, or unanswered calls on a metered plan.
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying (sent by the hub's per-tenant limit).
+          schema: { type: integer, minimum: 1 }
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }

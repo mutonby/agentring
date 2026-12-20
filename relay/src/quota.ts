@@ -13,6 +13,13 @@ export interface Limits {
 
 export const UNLIMITED: Limits = { max_devices: null, call_seconds_per_month: null, messages_per_day: null };
 
+/**
+ * Limits of a tenant created through the admin API without `limits` (or with only some of
+ * them): small and finite, so a forgotten field never means an unlimited tenant. Pass
+ * `null` for a limit explicitly to lift it.
+ */
+export const DEFAULT_TENANT_LIMITS: Limits = { max_devices: 1, call_seconds_per_month: 600, messages_per_day: 100 };
+
 export interface Usage {
   /** UTC calendar month, e.g. "2026-11". */
   month: string;

@@ -6,12 +6,17 @@ import { unauthorized } from "./errors.js";
 /** `expiresAt` marks a short-lived agent token (`at_…`, hub mode); a tenant API key has none. */
 export type Principal = { kind: "agent"; expiresAt?: number } | { kind: "device"; deviceId: string };
 
+/** `devices.last_seen_at` is written at most this often per device (every request would be a write). */
+export const LAST_SEEN_EVERY_MS = 60_000;
+
 export function sha256(s: string): Buffer {
   return createHash("sha256").update(s).digest();
 }
 
 export class Auth {
   private readonly jwtKey: Uint8Array;
+  /** When each device's `last_seen_at` was last written (bounded by the paired devices). */
+  private readonly lastSeenWritten = new Map<string, number>();
 
   /** `apiKeyHash` returns the SHA-256 of the current agent API key (it may change: hub mode rotates keys). */
   constructor(
@@ -68,8 +73,15 @@ export class Auth {
     const row = this.db.prepare("SELECT revoked_at FROM devices WHERE device_id = ?").get(deviceId) as
       | { revoked_at: number | null }
       | undefined;
-    if (!row || row.revoked_at !== null) throw unauthorized("Device revoked or unknown");
-    this.db.prepare("UPDATE devices SET last_seen_at = ? WHERE device_id = ?").run(Date.now(), deviceId);
+    if (!row || row.revoked_at !== null) {
+      this.lastSeenWritten.delete(deviceId);
+      throw unauthorized("Device revoked or unknown");
+    }
+    const now = Date.now();
+    if (now - (this.lastSeenWritten.get(deviceId) ?? -Infinity) >= LAST_SEEN_EVERY_MS) {
+      this.db.prepare("UPDATE devices SET last_seen_at = ? WHERE device_id = ?").run(now, deviceId);
+      this.lastSeenWritten.set(deviceId, now);
+    }
     return { kind: "device", deviceId };
   }
 }

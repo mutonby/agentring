@@ -35,18 +35,25 @@ export class WsHub {
   private readonly devices = new Map<string, Set<WebSocket>>();
   /** Every open socket, also those still replaying. */
   private readonly sockets = new Set<WebSocket>();
+  /**
+   * Every socket opened with an agent credential, also those still replaying (they become
+   * `agent` only after replay): rotating the key must close them all.
+   */
+  private readonly agentSockets = new Set<WebSocket>();
 
   constructor(private readonly events: EventLog) {}
 
   /** Counts a new socket, or returns false when the relay is at its limit. */
-  track(ws: WebSocket): boolean {
+  track(ws: WebSocket, kind: Principal["kind"]): boolean {
     if (this.sockets.size >= MAX_SOCKETS) return false;
     this.sockets.add(ws);
+    if (kind === "agent") this.agentSockets.add(ws);
     return true;
   }
 
   untrack(ws: WebSocket): void {
     this.sockets.delete(ws);
+    this.agentSockets.delete(ws);
   }
 
   isAgentOnline(): boolean {
@@ -83,9 +90,12 @@ export class WsHub {
     if (set?.size === 0) this.devices.delete(deviceId);
   }
 
-  /** Closes the agent's socket, e.g. after its API key was rotated. */
-  disconnectAgent(): void {
-    this.agent?.close(CLOSE_UNAUTHORIZED, "API key rotated");
+  /**
+   * Closes every socket opened with an agent credential, live or still replaying, e.g.
+   * after the API key was rotated: a holder of the old key must not keep a socket open.
+   */
+  disconnectAgent(reason = "API key rotated"): void {
+    for (const ws of this.agentSockets) ws.close(CLOSE_UNAUTHORIZED, reason);
   }
 
   /** Open sockets (agent and devices); hub mode keeps a tenant loaded while it has any. */
@@ -131,7 +141,8 @@ export function wsRoutes(app: FastifyInstance, ctx: Ctx): void {
     },
     (socket, req) => {
       const p: Principal = principal(req);
-      if (!hub.track(socket)) {
+      const authorization = req.headers.authorization;
+      if (!hub.track(socket, p.kind)) {
         socket.close(CLOSE_TRY_LATER, "too many sockets");
         return;
       }
@@ -208,6 +219,16 @@ export function wsRoutes(app: FastifyInstance, ctx: Ctx): void {
           await drained(socket);
           if (!open()) return;
         }
+        // Replay can take a while: the credential may have been rotated or revoked since the
+        // upgrade. Check it again before this socket goes live (and, for the agent, replaces
+        // the current agent socket).
+        const still = await ctx.auth.authenticate(authorization).catch(() => undefined);
+        if (!open()) return;
+        if (still?.kind !== p.kind || (p.kind === "device" && still.kind === "device" && still.deviceId !== p.deviceId)) {
+          socket.close(CLOSE_UNAUTHORIZED, "credential no longer valid");
+          return;
+        }
+
         replaying = false;
         for (const e of pending) if (e.seq === undefined || e.seq > after) send(e);
         pending.length = 0;

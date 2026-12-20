@@ -74,3 +74,21 @@ describe("AGENTRING_VOICE_SAMPLE_URL", () => {
     expect(() => voiceSampleUrl("https://x.test/a.mp3")).toThrow();
   });
 });
+
+describe("hub rate and retention config", () => {
+  it("defaults to 20/s with a burst of 100 and no retention, and rejects bad values", () => {
+    baseEnv();
+    delete process.env.AGENTRING_HUB_RATE_PER_S;
+    delete process.env.AGENTRING_HUB_RATE_BURST;
+    delete process.env.AGENTRING_RETENTION_DAYS;
+    expect(loadConfig()).toMatchObject({ hubRatePerS: 20, hubRateBurst: 100, retentionDays: undefined });
+    process.env.AGENTRING_HUB_RATE_PER_S = "0";
+    process.env.AGENTRING_RETENTION_DAYS = "90";
+    expect(loadConfig()).toMatchObject({ hubRatePerS: 0, retentionDays: 90 });
+    process.env.AGENTRING_HUB_RATE_BURST = "0";
+    expect(() => loadConfig()).toThrow(/AGENTRING_HUB_RATE_BURST/);
+    process.env.AGENTRING_HUB_RATE_BURST = "10";
+    process.env.AGENTRING_HUB_RATE_PER_S = "fast";
+    expect(() => loadConfig()).toThrow(/AGENTRING_HUB_RATE_PER_S/);
+  });
+});
