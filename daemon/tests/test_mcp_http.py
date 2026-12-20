@@ -1058,14 +1058,19 @@ def test_unparsable_json_is_a_parse_error_without_a_traceback(relay: str, start,
     s = start(relay_url=relay)
     r = httpx.post(f"{s.url}/mcp", content=body, headers={"authorization": f"Bearer {API_KEY}",
                                                          "content-type": "application/json"})
-    assert r.status_code == 400 and r.json()["error"]["code"] == -32700
+    # Deep nesting is a parse error where the JSON decoder hits the recursion limit; where it
+    # doesn't (Python and platform dependent), the parsed array is an invalid request. Either
+    # way: a JSON-RPC error and no traceback.
+    deep = body.startswith(b"[[")
+    codes = (-32700, -32600) if deep else (-32700,)
+    assert r.status_code == 400 and r.json()["error"]["code"] in codes
     assert not [rec for rec in caplog.records if rec.exc_info]
     # The stdio server too.
     from agentring.mcp_server import McpServer
 
     sent: list[dict] = []
     asyncio.run(McpServer(None, lambda line: sent.append(json.loads(line))).handle(body.decode()))  # type: ignore[arg-type]
-    assert sent == [{"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}]
+    assert len(sent) == 1 and sent[0]["id"] is None and sent[0]["error"]["code"] in codes
 
 
 def test_odd_wait_s_values_are_tool_errors(relay: str, start):
