@@ -146,13 +146,28 @@ def no_constants(name: str) -> Any:
     raise ValueError(f"{name} is not valid JSON")
 
 
+MAX_JSON_DEPTH = 128  # protocol messages are a few levels deep
+
+
 def parse_json(data: str | bytes) -> Any:
     """Strict JSON for protocol messages. ValueError for anything that is not, including input
     nested too deeply to parse (RecursionError) and non-finite numbers."""
     try:
-        return json.loads(data, parse_float=finite_float, parse_constant=no_constants)
+        value = json.loads(data, parse_float=finite_float, parse_constant=no_constants)
     except RecursionError:
         raise ValueError("nested too deeply") from None
+    # Whether the decoder hits the recursion limit depends on Python and the platform: check the
+    # depth ourselves, so deep input is a parse error everywhere.
+    stack = [(value, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > MAX_JSON_DEPTH:
+            raise ValueError("nested too deeply")
+        if isinstance(node, dict):
+            stack.extend((v, depth + 1) for v in node.values())
+        elif isinstance(node, list):
+            stack.extend((v, depth + 1) for v in node)
+    return value
 
 
 class _Busy:
