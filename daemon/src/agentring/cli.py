@@ -186,13 +186,25 @@ def version() -> None:
 @app.command()
 def init(
     relay: Annotated[str, typer.Option("--relay", help="Relay base URL, e.g. https://relay.example.com")],
-    api_key: Annotated[str, typer.Option("--api-key", help="Relay API key (ak_...)")],
+    api_key: Annotated[Optional[str], typer.Option("--api-key", help="Relay API key (ak_...); '-' reads it from "
+                                                   "stdin. Default: AGENTRING_API_KEY, else asked for (hidden). "
+                                                   "A key on the command line stays in shell history and `ps`.")] = None,
 ) -> None:
     """Configure the relay URL and API key (stored in ~/.agentring)."""
+    import os
+
     if not relay.startswith(("https://", "http://")):
         raise _fail("--relay must be an http(s) URL")
+    if api_key == "-":
+        api_key = sys.stdin.readline().strip()
+    elif api_key is None:
+        api_key = os.environ.get("AGENTRING_API_KEY") or None
+        if api_key is None and sys.stdin.isatty():
+            api_key = typer.prompt("Relay API key (ak_...)", hide_input=True).strip()
+        if not api_key:
+            raise _fail("give the API key: `--api-key -` (stdin), AGENTRING_API_KEY, or --api-key ak_...")
     if not api_key.startswith("ak_"):
-        raise _fail("--api-key must start with ak_")
+        raise _fail("the API key must start with ak_")
     try:
         with RelayClient(relay, api_key) as c:
             st = c.status()

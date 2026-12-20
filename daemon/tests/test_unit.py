@@ -409,3 +409,33 @@ def test_call_the_phone_could_not_ring_gets_a_note():
     assert "blocks" in (asyncio.run(t.cannot_ring_note("blocked")) or "")
     for plain in ("timeout", "declined", "nope"):
         assert asyncio.run(t.cannot_ring_note(plain)) is None
+
+
+def test_secrets_can_come_from_files(agentring_home, monkeypatch, tmp_path):
+    from agentring.config import ConfigError, secret
+    from agentring.voice.providers import VoiceConfigError, resolve_voice
+
+    for var in ("XAI_API_KEY", "PHONIC_API_KEY", "OPENAI_API_KEY", "XAI_API_KEY_FILE", "PHONIC_API_KEY_FILE",
+                "OPENAI_API_KEY_FILE"):
+        monkeypatch.delenv(var, raising=False)
+    key_file = tmp_path / "xai"
+    key_file.write_text("xai-from-file\n")
+    monkeypatch.setenv("XAI_API_KEY_FILE", str(key_file))
+    assert secret("XAI_API_KEY") == "xai-from-file"  # stripped
+    assert resolve_voice("grok").api_key == "xai-from-file"
+    monkeypatch.setenv("XAI_API_KEY", "xai-plain")
+    assert secret("XAI_API_KEY") == "xai-plain"  # the plain variable wins
+    monkeypatch.delenv("XAI_API_KEY")
+
+    monkeypatch.setenv("XAI_API_KEY_FILE", str(tmp_path / "missing"))
+    with pytest.raises(ConfigError, match="XAI_API_KEY_FILE: cannot read"):
+        secret("XAI_API_KEY")
+    with pytest.raises(VoiceConfigError, match="XAI_API_KEY_FILE"):
+        resolve_voice("grok")
+    monkeypatch.delenv("XAI_API_KEY_FILE")
+
+    # In ~/.agentring/.env too.
+    agentring_home.mkdir(parents=True, exist_ok=True)
+    (agentring_home / ".env").write_text(f"PHONIC_API_KEY_FILE={key_file}\n")
+    assert secret("PHONIC_API_KEY") == "xai-from-file"
+    assert secret("OPENAI_API_KEY") is None

@@ -112,3 +112,23 @@ def test_server_starts_without_configuration() -> None:
     assert {t["name"] for t in listed["result"]["tools"]} == {"send_message", "get_replies", "call", "status"}
     assert called["result"]["isError"] is True
     assert "not set up" in called["result"]["content"][0]["text"] and "agentring init" in called["result"]["content"][0]["text"]
+
+
+def test_init_takes_the_key_from_stdin_or_the_environment(relay: str, agentring_home, monkeypatch):
+    """`--api-key ak_...` stays in shell history and `ps`: `--api-key -` or AGENTRING_API_KEY don't."""
+    from agentring.config import load_settings
+
+    monkeypatch.delenv("AGENTRING_API_KEY", raising=False)
+    r = CliRunner().invoke(app, ["init", "--relay", relay, "--api-key", "-"], input=f"{API_KEY}\n")
+    assert r.exit_code == 0, r.output
+    assert load_settings().api_key == API_KEY and API_KEY not in r.output
+    (agentring_home / ".env").unlink()
+
+    r = CliRunner().invoke(app, ["init", "--relay", relay], env={"AGENTRING_API_KEY": API_KEY})
+    assert r.exit_code == 0, r.output
+    assert load_settings().api_key == API_KEY
+
+    r = CliRunner().invoke(app, ["init", "--relay", relay], input="")  # no key anywhere
+    assert r.exit_code != 0
+    r = CliRunner().invoke(app, ["init", "--relay", relay, "--api-key", "-"], input="not-a-key\n")
+    assert r.exit_code != 0 and "ak_" in r.output

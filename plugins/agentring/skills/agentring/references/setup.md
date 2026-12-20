@@ -63,7 +63,9 @@ Ask which one they want:
    agentring version
    ```
 
-2. Point it at the relay: `agentring init --relay https://relay.example.com --api-key ak_...`
+2. Point it at the relay: `agentring init --relay https://relay.example.com` asks for the API key without
+   showing it (or pipe it in: `... --api-key -`, or set `AGENTRING_API_KEY`). A key on the command line
+   stays in the shell history.
 3. Pair the phone:
    - At a terminal: `agentring pair` shows a QR code; the user scans it in the app (Scan QR code).
    - Over chat: run `agentring pair --json --no-wait` and send the user the `qr_payload`

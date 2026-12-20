@@ -124,18 +124,24 @@ def _env_file(h: Harness) -> Path:
 
 
 def _write_private(path: Path, text: str) -> None:
-    """Write atomically; the file keeps its mode, or is created 0600."""
+    """Write atomically, 0600 whatever the file's mode was: what we write may hold an API key."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")  # created 0600
     try:
         with os.fdopen(fd, "w") as f:
             f.write(text)
-        os.chmod(tmp, mode)
+        os.chmod(tmp, 0o600)
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
+
+
+def _backup(path: Path) -> None:
+    """A copy of the file before we change it, private like the file (it may hold a key)."""
+    bak = path.with_name(path.name + ".bak-agentring")
+    shutil.copy2(path, bak)
+    bak.chmod(0o600)
 
 
 def set_env_var(path: Path, name: str, value: str, *, dry_run: bool) -> str:
@@ -202,7 +208,7 @@ def _hermes_mcp(entry: dict[str, Any], *, dry_run: bool) -> Step:
     status = "updated" if SERVER_NAME in servers else "added"
     if not dry_run:
         if path.exists():
-            shutil.copy2(path, path.with_name(path.name + ".bak-agentring"))
+            _backup(path)
         servers[SERVER_NAME] = entry
         cfg["mcp_servers"] = servers
         _write_private(path, yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True))
@@ -334,7 +340,7 @@ def add_consult_agent(h: Harness, *, dry_run: bool) -> Step:
             cfg["agents"] = {**agents, h.name: spec}
             new = yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True, width=1000)
         if path.exists():
-            shutil.copy2(path, path.with_name(path.name + ".bak-agentring"))
+            _backup(path)
         _write_private(path, new)
     return Step("consult from a call", "would add" if dry_run else "added", f"`{h.name}` in {path}")
 

@@ -83,8 +83,25 @@ def write_settings(relay_url: str, api_key: str) -> Path:
 
 
 def secret(name: str) -> str | None:
-    """A secret from the environment or ~/.agentring/.env (e.g. GEMINI_API_KEY)."""
+    """A secret from the environment or ~/.agentring/.env (e.g. GEMINI_API_KEY). Either may
+    instead give `<NAME>_FILE`, the path of a file that holds it (Docker/Kubernetes secrets;
+    read and stripped). In order: NAME, NAME_FILE in the environment, then the same two in
+    ~/.agentring/.env; the first one set wins. A NAME_FILE that can't be read is a ConfigError."""
     if os.environ.get(name):
         return os.environ[name]
+    if os.environ.get(f"{name}_FILE"):
+        return _secret_file(f"{name}_FILE", os.environ[f"{name}_FILE"])
     env = home_dir() / ".env"
-    return (dotenv_values(env).get(name) or None) if env.exists() else None
+    values = dotenv_values(env) if env.exists() else {}
+    if values.get(name):
+        return values[name]
+    if values.get(f"{name}_FILE"):
+        return _secret_file(f"{name}_FILE", values[f"{name}_FILE"] or "")
+    return None
+
+
+def _secret_file(var: str, path: str) -> str | None:
+    try:
+        return Path(path).expanduser().read_text(encoding="utf-8").strip() or None
+    except (OSError, UnicodeDecodeError) as e:
+        raise ConfigError(f"{var}: cannot read {path}: {getattr(e, 'strerror', None) or e}") from None

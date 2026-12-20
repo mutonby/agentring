@@ -544,8 +544,12 @@ def with_length(value: bytes) -> bytes:
     return b"POST /mcp HTTP/1.1\r\nhost: x\r\ncontent-length: " + value + b"\r\n\r\n{}GET /healthz HTTP/1.1\r\nhost: x\r\n\r\n"
 
 
+AUTH = f"authorization: Bearer {API_KEY}\r\n".encode()
+
+
 def chunked(chunks: bytes, te: bytes = b"chunked") -> bytes:
-    return (b"POST /mcp HTTP/1.1\r\nhost: x\r\ntransfer-encoding: " + te + b"\r\n\r\n" + chunks
+    # With a good key: a body is only read once the request is authenticated.
+    return (b"POST /mcp HTTP/1.1\r\nhost: x\r\n" + AUTH + b"transfer-encoding: " + te + b"\r\n\r\n" + chunks
             + b"GET /healthz HTTP/1.1\r\nhost: x\r\n\r\n")
 
 
@@ -561,20 +565,21 @@ def chunked(chunks: bytes, te: bytes = b"chunked") -> bytes:
     # A value with a bare LF: a proxy that ends lines there would see another header.
     b"GET /healthz HTTP/1.1\r\nhost: x\r\nx-a: 1\ncontent-length: 5\r\n\r\n",
 ])
-def test_bad_framing_is_a_400_and_nothing_after_it_is_read(start, request_bytes):
-    out = raw(start(relay_url=NOWHERE).url, request_bytes)
+def test_bad_framing_is_a_400_and_nothing_after_it_is_read(relay: str, start, request_bytes):
+    out = raw(start(relay_url=relay).url, request_bytes)
     assert out.startswith(b"HTTP/1.1 400 ") and out.count(b"HTTP/1.1 ") == 1
 
 
 @pytest.mark.parametrize("request_bytes", [
-    b"POST /mcp HTTP/1.1\r\nhost: x\r\ncontent-length:   2\t\r\nconnection: close\r\n\r\n{}",  # OWS is fine
-    b"POST /mcp HTTP/1.1\r\nhost: x\r\ncontent-length: 002\r\nconnection: close\r\n\r\n{}",
-    b"POST /mcp HTTP/1.1\r\nhost: x\r\ntransfer-encoding: Chunked\r\nconnection: close\r\n\r\n2\r\n{}\r\n0\r\n\r\n",
-    b"POST /mcp HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n"
+    b"POST /mcp HTTP/1.1\r\nhost: x\r\n" + AUTH + b"content-length:   2\t\r\nconnection: close\r\n\r\n{}",  # OWS is fine
+    b"POST /mcp HTTP/1.1\r\nhost: x\r\n" + AUTH + b"content-length: 002\r\nconnection: close\r\n\r\n{}",
+    b"POST /mcp HTTP/1.1\r\nhost: x\r\n" + AUTH + b"transfer-encoding: Chunked\r\nconnection: close\r\n\r\n2\r\n{}\r\n0\r\n\r\n",
+    b"POST /mcp HTTP/1.1\r\nhost: x\r\n" + AUTH + b"transfer-encoding: chunked\r\nconnection: close\r\n\r\n"
     b"1;a=b\r\n{\r\n01 ;c\r\n}\r\n000\r\ntrailer: 1\r\n\r\n",
 ])
-def test_good_framing_still_reaches_the_server(start, request_bytes):
-    assert raw(start(relay_url=NOWHERE).url, request_bytes).startswith(b"HTTP/1.1 401 ")  # read whole, then no key
+def test_good_framing_still_reaches_the_server(relay: str, start, request_bytes):
+    out = raw(start(relay_url=relay).url, request_bytes)
+    assert out.startswith(b"HTTP/1.1 202 ")  # `{}` read whole and parsed (not a request: nothing to answer)
 
 
 # ------------------------------------------------------------------ resource limits
@@ -810,17 +815,28 @@ def test_a_tenant_at_its_session_cap_only_evicts_its_own(server: McpHttpServer):
     assert {s.sid for s in left} == {s.sid for s in mine[-MAX_SESSIONS_PER_TENANT:]}  # the oldest went
 
 
-def test_a_full_table_never_evicts_another_tenants_live_session(server: McpHttpServer, monkeypatch):
+def test_a_full_table_makes_room_from_the_tenant_holding_the_most(server: McpHttpServer, monkeypatch):
+    """A few accounts can't fill the table and lock new ones out (they used to get a 429)."""
     monkeypatch.setattr(mcp_http, "MAX_SESSIONS", 3)
-    theirs = [server._new_session(B, "v"), server._new_session(B, "v"), server._new_session(A, "v")]
-    assert server._new_session(A, "v").tenant_id == "tnt_A"  # replaces its own
-    assert theirs[0].sid in server.sessions and theirs[1].sid in server.sessions and theirs[2].sid not in server.sessions
+    b1, b2, a1 = server._new_session(B, "v"), server._new_session(B, "v"), server._new_session(A, "v")
+    b2.last_seen = b1.last_seen - 1  # B's least recently used
+    c1 = server._new_session(Tenant("tnt_C", NOWHERE), "v")
+    assert set(server.sessions) == {b1.sid, a1.sid, c1.sid}
+    # Never a session in use: with all of them busy, a new one waits.
+    for sess in server.sessions.values():
+        sess.running[1] = object()
     with pytest.raises(HttpError) as e:
-        server._new_session(Tenant("tnt_C", NOWHERE), "v")  # holds nothing to replace
-    assert e.value.status == 429
-    theirs[0].last_seen -= mcp_http.SESSION_IDLE_S + 1  # expired sessions make room, whoever had them
-    assert server._new_session(Tenant("tnt_C", NOWHERE), "v").sid in server.sessions
-    assert theirs[0].sid not in server.sessions
+        server._new_session(Tenant("tnt_D", NOWHERE), "v")
+    assert e.value.status == 429 and len(server.sessions) == 3
+    # Expired sessions make room first, whoever had them.
+    a1.running.clear()
+    a1.last_seen -= mcp_http.SESSION_IDLE_S + 1
+    d1 = server._new_session(Tenant("tnt_D", NOWHERE), "v")
+    assert set(server.sessions) == {b1.sid, c1.sid, d1.sid}
+
+
+def test_the_per_tenant_session_cap_is_20():
+    assert MAX_SESSIONS_PER_TENANT == 20
 
 
 def test_running_sessions_are_never_evicted(server: McpHttpServer, monkeypatch):
@@ -985,3 +1001,147 @@ def test_raise_nofile_limit_lifts_the_soft_limit_to_the_hard_one():
         assert mcp_http.raise_nofile_limit(cap=100) == want  # never lowers
     finally:
         resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
+# ------------------------------------------------------------------ pre-auth and parsing hardening
+
+
+def test_no_body_is_read_before_the_key_is_checked(relay: str, start):
+    """A request without a good key is answered (401) and closed at once, whatever body it
+    announces: it can't hold the connection by sending that body slowly, or not at all."""
+    s = start(relay_url=relay)
+    for auth in (b"", b"authorization: Bearer ak_unknown\r\n"):
+        t0 = time.monotonic()
+        with connect(s.url) as sock:
+            sock.sendall(b"POST /mcp HTTP/1.1\r\nhost: x\r\n" + auth + b"content-type: application/json\r\n"
+                         b"content-length: 900000\r\n\r\n{")
+            out = b""
+            while chunk := sock.recv(65536):
+                out += chunk
+        assert out.startswith(b"HTTP/1.1 401 ") and b"connection: close" in out
+        assert time.monotonic() - t0 < 3
+
+
+def test_a_body_that_stops_coming_is_given_up(relay: str, start, monkeypatch):
+    monkeypatch.setattr(mcp_http, "BODY_IDLE_S", 0.3)
+    s = start(relay_url=relay)
+    for framing in (b"content-length: 100\r\n\r\n{\"jsonrpc\"", b"transfer-encoding: chunked\r\n\r\n5\r\n{\"js"):
+        t0 = time.monotonic()
+        with connect(s.url) as sock:
+            sock.sendall(b"POST /mcp HTTP/1.1\r\nhost: x\r\n" + AUTH + framing)
+            out = b""
+            while chunk := sock.recv(65536):
+                out += chunk
+        assert out.startswith(b"HTTP/1.1 408 "), out
+        assert time.monotonic() - t0 < 3
+
+
+def test_requests_per_client_address_are_capped(relay: str, start):
+    s = start(relay_url=relay, max_ip_requests=1, trusted_proxy_hops=1, poll_s=0.1)
+    held = post_raw(s.url, wait_replies(1, wait_s=30))  # no X-Forwarded-For: counted by the peer's address
+    try:
+        assert until(lambda: s.server.ip_requests.get("127.0.0.1") == 1)
+        c = Client(s.url)
+        r = c.post(ping(2))
+        assert r.status_code == 429 and "this address" in r.text
+        # Behind the one trusted proxy: the address it saw, not what the client claims before it.
+        assert c.post(ping(3), **{"x-forwarded-for": "127.0.0.1, 198.51.100.7"}).status_code == 200
+    finally:
+        held.close()
+    assert until(lambda: s.server.ip_requests == {})
+    assert Client(s.url).post(ping(4)).status_code == 200
+
+
+@pytest.mark.parametrize("body", [b"[" * 100_000 + b"]" * 100_000, b'{"jsonrpc": "2.0", "id": NaN, "method": "ping"}',
+                                  b'{"jsonrpc": "2.0", "id": 1e999, "method": "ping"}', b"Infinity"])
+def test_unparsable_json_is_a_parse_error_without_a_traceback(relay: str, start, body, caplog):
+    s = start(relay_url=relay)
+    r = httpx.post(f"{s.url}/mcp", content=body, headers={"authorization": f"Bearer {API_KEY}",
+                                                         "content-type": "application/json"})
+    assert r.status_code == 400 and r.json()["error"]["code"] == -32700
+    assert not [rec for rec in caplog.records if rec.exc_info]
+    # The stdio server too.
+    from agentring.mcp_server import McpServer
+
+    sent: list[dict] = []
+    asyncio.run(McpServer(None, lambda line: sent.append(json.loads(line))).handle(body.decode()))  # type: ignore[arg-type]
+    assert sent == [{"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}]
+
+
+def test_odd_wait_s_values_are_tool_errors(relay: str, start):
+    c = Client(start(relay_url=relay).url)
+    assert not mcp_http._slow({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                               "params": {"name": "get_replies", "arguments": {"wait_s": float("inf")}}})
+    for bad in ("soon", True, [1], "1e999"):
+        res = c.tool("get_replies", wait_s=bad)
+        assert res["isError"] and "wait_s" in res["content"][0]["text"], res
+
+
+def test_hub_status_shows_the_public_relay_address_and_errors_hide_the_internal_one(tmp_path: Path, caplog):
+    from agentring.mcp_server import call_tool
+    from agentring.relay_client import RelayError
+
+    cfg = hub_cfg(tmp_path)
+    cfg.relay_url = "http://relay:8080"
+    answer = lambda req: httpx.Response(200, json={"tenant_id": "tnt_A", "base_url": "https://cloud.example/t/tnt_A"})
+    srv = McpHttpServer(cfg, resolver=KeyResolver(cfg, transport=httpx.MockTransport(answer)))
+    try:
+        tenant = asyncio.run(srv.resolver.resolve("ak_x"))
+        assert tenant.base_url == "http://relay:8080/t/tnt_A" and tenant.public_url == "https://cloud.example/t/tnt_A"
+        tools = srv.pool.acquire(tenant, "ak_x")
+
+        class Down:
+            relay_url = tenant.base_url
+            unauthorized = False
+
+            def status(self):
+                raise RelayError(0, "unreachable", "cannot reach relay at http://relay:8080/t/tnt_A: ConnectError")
+
+            def list_devices(self):
+                return [{"device_id": "dev_1", "name": "Pixel"}]
+
+        tools.client = Down()
+        res = asyncio.run(call_tool(tools, "status", {}))
+        assert res["isError"] and "relay:8080" not in res["content"][0]["text"]
+        assert "relay:8080" in caplog.text  # kept in the server's own log
+        Down.status = lambda self: {"relay_id": "rly_1"}
+        out = asyncio.run(call_tool(tools, "status", {}))["structuredContent"]
+        assert out["relay"] == "https://cloud.example/t/tnt_A"
+        srv.pool.release("tnt_A", "ak_x")
+    finally:
+        srv.pool.close_all()
+        asyncio.run(srv.resolver.aclose())
+
+
+def test_tenant_priority_is_false_unless_the_hub_says_true(tmp_path: Path):
+    answers = iter([httpx.Response(200, json={"tenant_id": "tnt_A"}),  # an older hub: no field
+                    httpx.Response(200, json={"priority": True}),
+                    httpx.Response(200, json={"priority": "yes"}),
+                    httpx.Response(500, text="boom")])
+    hits: list[str] = []
+
+    def answer(req: httpx.Request) -> httpx.Response:
+        hits.append(req.url.path)
+        return next(answers)
+
+    r = KeyResolver(hub_cfg(tmp_path), transport=httpx.MockTransport(answer))
+    try:
+        assert asyncio.run(r.tenant_priority("tnt_A")) is False
+        assert asyncio.run(r.tenant_priority("tnt_B")) is True
+        assert asyncio.run(r.tenant_priority("tnt_B")) is True and len(hits) == 2  # remembered
+        assert asyncio.run(r.tenant_priority("tnt_C")) is False
+        assert asyncio.run(r.tenant_priority("tnt_D")) is False
+        assert hits == [f"/admin/v1/tenants/tnt_{x}" for x in "ABCD"]
+    finally:
+        asyncio.run(r.aclose())
+
+
+def test_reserved_priority_calls_setting(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("AGENTRING_MCP_RESERVED_PRIORITY_CALLS", "2")
+    monkeypatch.setenv("AGENTRING_RELAY_URL", "http://127.0.0.1:9")
+    assert HttpConfig.from_env().reserved_priority_calls == 2
+    assert McpHttpServer(hub_cfg(tmp_path)).call_slots.reserved == 1  # default
+    one = hub_cfg(tmp_path)
+    one.max_calls = 1
+    assert McpHttpServer(one).call_slots.reserved == 0  # one line: nobody would get it otherwise
+    assert McpHttpServer(HttpConfig(relay_url=NOWHERE, data_dir=tmp_path / "s")).call_slots.reserved == 0  # no hub

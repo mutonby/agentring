@@ -7,6 +7,7 @@ import asyncio
 import time
 
 import httpx
+import pytest
 
 from agentring.mcp_server import AgentringTools
 from agentring.relay_client import RelayClient, RelayError
@@ -150,12 +151,13 @@ def test_an_agent_token_works_for_every_tool(hub: str, start, monkeypatch):
     seen: list[str] = []
 
     async def fake_call(self, reason, context=None, urgent=False):
-        # The voice AI's relay work, with whatever client the server gave this request.
-        seen.append(self.client._http.headers["authorization"].removeprefix("Bearer "))
+        # The voice AI's relay work, with the client the server gives a placed call.
+        client = await self.client_for_call()
+        seen.append(client._http.headers["authorization"].removeprefix("Bearer "))
         # (No LiveKit in this hub, so no real call: the relay requests a call's voice AI makes
         # with that client after it, like the missed-call message, are what matters here.)
-        relay_id = (await asyncio.to_thread(self.client.status))["relay_id"]
-        await asyncio.to_thread(self.client.post_message, "missed you")
+        relay_id = (await asyncio.to_thread(client.status))["relay_id"]
+        await asyncio.to_thread(client.post_message, "missed you")
         return {"relay_id": relay_id}
 
     monkeypatch.setattr(AgentringTools, "call", fake_call)
@@ -190,7 +192,8 @@ def test_a_call_goes_on_with_the_clients_token_if_the_hub_cannot_mint(hub: str, 
     seen: list[str] = []
 
     async def fake_call(self, reason, context=None, urgent=False):
-        seen.append(self.client._http.headers["authorization"].removeprefix("Bearer "))
+        client = await self.client_for_call()
+        seen.append(client._http.headers["authorization"].removeprefix("Bearer "))
         return {"ok": True}
 
     async def no_token(self, tenant_id, ttl_s=3600):
@@ -201,6 +204,61 @@ def test_a_call_goes_on_with_the_clients_token_if_the_hub_cannot_mint(hub: str, 
     s = start(admin_url=hub, admin_token=HUB_ADMIN_TOKEN, sweep_s=0)
     assert not Client(s.url, tok).tool("call", reason="x")["isError"]
     assert seen == [tok]
+
+
+def test_a_call_token_is_minted_only_for_a_call_being_placed(hub: str, start, monkeypatch):
+    """Bad or refused `call` requests mint nothing: only a call that gets as far as the relay
+    placing it does, once."""
+    a = new_tenant(hub)
+    tok = agent_token(hub, a["tenant"]["tenant_id"])
+    minted: list[str] = []
+    real_mint = mcp_http.KeyResolver.mint_agent_token
+
+    async def counting_mint(self, tenant_id, ttl_s=3600):
+        minted.append(tenant_id)
+        return await real_mint(self, tenant_id, ttl_s)
+
+    pytest.importorskip("livekit")
+    monkeypatch.setenv("AGENTRING_VOICE_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key-never-used")
+    monkeypatch.setattr(mcp_http.KeyResolver, "mint_agent_token", counting_mint)
+    busy = start(admin_url=hub, admin_token=HUB_ADMIN_TOKEN, sweep_s=0, max_calls=0)
+    c = Client(busy.url, tok)
+    for args in ({}, {"reason": ""}, {"reason": "x", "context": "y" * 9000}, {"reason": "x", "urgent": "yes"},
+                 {"reason": "x", "caller_name": "\n"}, {"reason": "x", "voice": 7}):
+        assert c.tool("call", **args)["isError"], args
+    res = c.tool("call", reason="no slot")  # max_calls=0: busy before anything is placed
+    assert res["isError"] and res["content"][0]["text"].startswith("busy")
+    # A slot, but the relay refuses the call (here: no LiveKit): still nothing minted.
+    res = Client(start(admin_url=hub, admin_token=HUB_ADMIN_TOKEN, sweep_s=0).url, tok).tool("call", reason="x")
+    assert res["isError"] and "(HTTP " in res["content"][0]["text"], res
+    assert minted == []
+
+
+def test_a_revoked_agent_token_cannot_place_a_call_from_the_cache(hub: str, start, monkeypatch):
+    """The token is checked again, without the cache, before a call gets a token of its own."""
+    a = new_tenant(hub)
+    tid = a["tenant"]["tenant_id"]
+    tok = agent_token(hub, tid)
+    minted: list[str] = []
+
+    async def fake_call(self, reason, context=None, urgent=False):
+        await self.client_for_call()
+        return {"ok": True}
+
+    async def counting_mint(self, tenant_id, ttl_s=3600):
+        minted.append(tenant_id)
+        return None
+
+    monkeypatch.setattr(AgentringTools, "call", fake_call)
+    monkeypatch.setattr(mcp_http.KeyResolver, "mint_agent_token", counting_mint)
+    s = start(admin_url=hub, admin_token=HUB_ADMIN_TOKEN, sweep_s=0)
+    c = Client(s.url, tok)
+    assert not c.tool("status")["isError"]  # the token is now cached as valid
+    httpx.post(f"{hub}/admin/v1/tenants/{tid}/api-key", headers=ADMIN)  # revokes it
+    res = c.tool("call", reason="x")
+    assert res["isError"] and "no longer valid" in res["content"][0]["text"]
+    assert minted == []
 
 
 def test_with_oauth_a_refused_agent_token_is_an_http_401(hub: str, start):
@@ -276,3 +334,25 @@ def test_a_tenant_at_its_cap_does_not_slow_the_others(hub: str, start):
     for w in waiting:
         w.close()
     assert until(lambda: not s.server.inflight)  # a hang-up stops A's waits
+
+
+def test_the_last_call_slot_is_kept_for_priority_tenants(hub: str, start, monkeypatch):
+    """A hub tenant's `priority` (set by the control plane for paid plans) lets it take the
+    slot(s) others can't: free accounts can't hold every line."""
+    pytest.importorskip("livekit")
+    monkeypatch.setenv("AGENTRING_VOICE_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key-never-used")
+    free, paid = new_tenant(hub), new_tenant(hub)
+    pid = paid["tenant"]["tenant_id"]
+    assert httpx.patch(f"{hub}/admin/v1/tenants/{pid}", headers=ADMIN, json={"priority": True}).status_code == 200
+    s = start(admin_url=hub, admin_token=HUB_ADMIN_TOKEN, sweep_s=0, max_calls=2)
+    assert s.server.call_slots.reserved == 1
+    assert asyncio.run(mcp_http.KeyResolver(s.cfg).tenant_priority(free["tenant"]["tenant_id"])) is False
+    assert asyncio.run(mcp_http.KeyResolver(s.cfg).tenant_priority(pid)) is True
+
+    s.server.call_slots.used = 1  # one call on: what is left is the kept slot
+    res = Client(s.url, free["api_key"]).tool("call", reason="x")
+    assert res["isError"] and res["content"][0]["text"].startswith("busy")
+    res = Client(s.url, paid["api_key"]).tool("call", reason="x")  # gets the slot; this hub has no LiveKit
+    assert res["isError"] and "calls_unavailable" in res["content"][0]["text"], res
+    assert s.server.call_slots.used == 1  # given back

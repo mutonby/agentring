@@ -37,8 +37,8 @@ import httpx
 
 from . import __version__
 from .config import ConfigError, home_dir
-from .mcp_server import (PROTOCOL_VERSIONS, AgentringTools, CallSlots, bad_request_id, cancelled_request_id,
-                         handle_rpc, initialize_result, is_request, rpc_response)
+from .mcp_server import (PROTOCOL_VERSIONS, AgentringTools, CallSlots, ToolError, bad_request_id,
+                         cancelled_request_id, handle_rpc, initialize_result, is_request, parse_json, rpc_response)
 from .relay_client import InsecureRelayError, RelayClient, check_relay_url
 from .store import Store
 
@@ -47,16 +47,21 @@ log = logging.getLogger("agentring.mcp_http")
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8790
 DEFAULT_MAX_CALLS = 4
+DEFAULT_RESERVED_PRIORITY_CALLS = 1  # of max_calls, for priority tenants only (hub mode; none when max_calls <= 1)
+PRIORITY_TTL_S = 60.0  # how long a tenant's `priority` is remembered
 DEFAULT_MAX_BODY = 1024 * 1024
 MAX_HEADER_BYTES = 16 * 1024
 KEEPALIVE_S = 15.0
 RESOLVE_TTL_S = 300.0
 SESSION_IDLE_S = 24 * 3600.0
 MAX_SESSIONS = 10_000
-MAX_SESSIONS_PER_TENANT = 100
+MAX_SESSIONS_PER_TENANT = 20
 MAX_OPEN_TENANTS = 256
 IDLE_CONNECTION_S = 75.0
-READ_TIMEOUT_S = 30.0
+HEAD_TIMEOUT_S = 10.0  # a connection's first request line and headers, all of them
+READ_TIMEOUT_S = 30.0  # a request body, all of it (read only once the request is authenticated)
+BODY_IDLE_S = 10.0  # a request body that makes no progress this long is given up on
+READ_CHUNK = 64 * 1024
 MAX_BATCH = 32  # messages in one POST
 MAX_INFLIGHT_PER_TENANT = 16  # tool calls running at once; they share one thread pool with every other tenant
 MAX_CONNECTIONS = 512
@@ -102,6 +107,7 @@ class HttpConfig:
     admin_token: str | None = None
     data_dir: Path = field(default_factory=lambda: home_dir() / "mcp-http")
     max_calls: int = DEFAULT_MAX_CALLS
+    reserved_priority_calls: int = DEFAULT_RESERVED_PRIORITY_CALLS
     max_body: int = DEFAULT_MAX_BODY
     allowed_origins: tuple[str, ...] = ()  # browser Origins allowed to call /mcp ("*" = any)
     keepalive_s: float = KEEPALIVE_S
@@ -114,6 +120,11 @@ class HttpConfig:
     write_timeout_s: float = WRITE_TIMEOUT_S
     sweep_s: float = SWEEP_S  # 0 = no sweep
     upgrade_url: str | None = None  # hosted: where users raise their plan's limits (added to quota errors)
+    # Requests in progress from one client address (0 = no cap). The address is the peer's, or
+    # with `trusted_proxy_hops` set, the one that many entries from the right of X-Forwarded-For
+    # (1 = the address the one proxy in front of this server saw).
+    max_ip_requests: int = 0
+    trusted_proxy_hops: int = 0
     # OAuth (RFC 9728): the protected-resource metadata URL that 401s point MCP clients at, so
     # they can sign the user in (hosted: the control plane is the authorization server).
     oauth_resource_metadata: str | None = None
@@ -170,6 +181,8 @@ class HttpConfig:
             admin_url=admin_url.rstrip("/") if admin_url else None,
             admin_token=token if admin_url else None,
             max_calls=pick("max_calls", "AGENTRING_MCP_MAX_CALLS", DEFAULT_MAX_CALLS, int),
+            reserved_priority_calls=pick("reserved_priority_calls", "AGENTRING_MCP_RESERVED_PRIORITY_CALLS",
+                                         DEFAULT_RESERVED_PRIORITY_CALLS, int),
             max_body=pick("max_body", "AGENTRING_MCP_MAX_BODY", DEFAULT_MAX_BODY, int),
             allowed_origins=tuple(o.strip().rstrip("/") for o in origins if o.strip()),
             max_inflight=pick("max_inflight", "AGENTRING_MCP_MAX_INFLIGHT", MAX_INFLIGHT_PER_TENANT, int),
@@ -178,6 +191,8 @@ class HttpConfig:
                                         MAX_CONNECTIONS_PER_TENANT, int),
             sweep_s=pick("sweep_s", "AGENTRING_MCP_SWEEP_S", SWEEP_S, float),
             upgrade_url=env("AGENTRING_UPGRADE_URL") or None,
+            max_ip_requests=pick("max_ip_requests", "AGENTRING_MCP_MAX_REQUESTS_PER_IP", 0, int),
+            trusted_proxy_hops=pick("trusted_proxy_hops", "AGENTRING_MCP_TRUSTED_PROXY_HOPS", 0, int),
             oauth_resource_metadata=check_resource_metadata(
                 pick("oauth_resource_metadata", "AGENTRING_OAUTH_RESOURCE_METADATA", None)),
         )
@@ -216,6 +231,7 @@ class Tenant:
     tenant_id: str  # hub tenant id, or relay_<relay_id> in self-hosted mode; names its state file
     base_url: str  # the relay API for this key (a hub tenant's is .../t/{tenant_id})
     expires_at: int | None = None  # hub agent tokens (at_…): when the token stops working (ms epoch)
+    public_url: str | None = None  # hub mode: the hub's own base_url for it, when base_url is internal
 
 
 class Unauthorized(Exception):
@@ -248,6 +264,7 @@ class KeyResolver:
         self._http = httpx.AsyncClient(timeout=10.0, transport=transport,
                                        headers={"user-agent": f"agentring-mcp-http/{__version__}"})
         self._cache: dict[str, tuple[Tenant, float]] = {}
+        self._priority: dict[str, tuple[bool, float]] = {}  # tenant id → (priority, until)
         self._inflight: dict[str, asyncio.Future[Tenant]] = {}
 
     async def aclose(self) -> None:
@@ -255,6 +272,11 @@ class KeyResolver:
 
     def forget(self, api_key: str) -> None:
         self._cache.pop(key_hash(api_key), None)
+
+    def cached(self, api_key: str) -> bool:
+        """Whether resolving the key now would answer from the cache."""
+        hit = self._cache.get(key_hash(api_key))
+        return hit is not None and hit[1] > time.monotonic()
 
     def forget_tenant(self, tenant_id: str) -> None:
         for h in [h for h, (t, _) in self._cache.items() if t.tenant_id == tenant_id]:
@@ -330,6 +352,7 @@ class KeyResolver:
         expires_at = int(exp) if isinstance(exp, (int, float)) and not isinstance(exp, bool) else None
         if not _SAFE_ID.match(tid) or urlsplit(base).scheme not in ("http", "https"):
             raise UpstreamError("bad resolve-key answer")
+        public = base
         if self.cfg.relay_url:  # reach the relay on its internal address, not back through the proxy
             base = f"{self.cfg.relay_url}/t/{tid}"
         try:
@@ -337,7 +360,32 @@ class KeyResolver:
         except InsecureRelayError:
             log.error("the hub's base_url is plain http:// on a public host: set AGENTRING_RELAY_URL to its internal address")
             raise UpstreamError("insecure base_url") from None
-        return Tenant(tid, base, expires_at)
+        return Tenant(tid, base, expires_at, public)
+
+    async def tenant_priority(self, tenant_id: str) -> bool:
+        """Hub mode: the tenant record's `priority` (the control plane sets it for paid plans),
+        remembered for PRIORITY_TTL_S. False when missing, or when the hub can't say."""
+        hit = self._priority.get(tenant_id)
+        now = time.monotonic()
+        if hit and hit[1] > now:
+            return hit[0]
+        try:
+            r = await self._http.get(f"{self.cfg.admin_url}/admin/v1/tenants/{tenant_id}",
+                                     headers={"authorization": f"Bearer {self.cfg.admin_token}"})
+        except httpx.HTTPError as e:
+            log.warning("could not read tenant %s: %s", tenant_id, type(e).__name__)
+            return False
+        if r.status_code != 200:
+            log.warning("could not read tenant %s: hub HTTP %d", tenant_id, r.status_code)
+            return False
+        try:
+            priority = r.json().get("priority") is True
+        except (ValueError, AttributeError):
+            priority = False
+        if len(self._priority) >= MAX_SESSIONS:
+            self._priority = {k: v for k, v in self._priority.items() if v[1] > now}
+        self._priority[tenant_id] = (priority, now + PRIORITY_TTL_S)
+        return priority
 
     async def mint_agent_token(self, tenant_id: str, ttl_s: int = AGENT_TOKEN_TTL_S) -> str | None:
         """Hub mode: a fresh agent token for the tenant, for work that must outlive the token a
@@ -399,7 +447,7 @@ class TenantPool:
     closed when more than `max_open` are open; their state stays on disk until `purge`."""
 
     def __init__(self, data_dir: Path, *, call_slots: CallSlots, poll_s: float = 2.0, max_open: int = MAX_OPEN_TENANTS,
-                 upgrade_url: str | None = None):
+                 upgrade_url: str | None = None, hide_relay_details: bool = True):
         self.dir = data_dir / "tenants"
         self.dir.mkdir(parents=True, exist_ok=True)
         for d in (data_dir, self.dir):
@@ -411,6 +459,7 @@ class TenantPool:
         self.poll_s = poll_s
         self.max_open = max_open
         self.upgrade_url = upgrade_url
+        self.hide_relay_details = hide_relay_details  # the relay's address may be internal: keep it to our log
         self._open: dict[str, _Open] = {}
 
     def acquire(self, tenant: Tenant, api_key: str) -> AgentringTools:
@@ -432,12 +481,22 @@ class TenantPool:
             client = e.clients[h] = RelayClient(tenant.base_url, api_key)
         e.active += 1
         e.last_used = time.monotonic()
-        return e.tools.with_client(client, tenant.base_url)
+        view = e.tools.with_client(client, tenant.base_url)
+        view.public_relay_url = tenant.public_url
+        view.hide_relay_details = self.hide_relay_details
+        return view
 
-    def release(self, tenant_id: str, api_key: str | None = None, *, drop: bool = False) -> bool:
+    def call_client(self, tenant_id: str, token: str) -> RelayClient:
+        """A client for a token minted for one call. Only valid while a request of the tenant is
+        open (`acquire`); closed with the tenant's retired clients once it is idle."""
+        e = self._open[tenant_id]
+        client = RelayClient(e.relay_url, token)
+        e.retired.append(client)
+        return client
+
+    def release(self, tenant_id: str, api_key: str | None = None) -> bool:
         """Done with a request. Returns True when the relay refused that request's key (it was
-        rotated or revoked): its client is dropped, and the caller should forget the key.
-        `drop` retires the key's client anyway (a token minted for one request only)."""
+        rotated or revoked): its client is dropped, and the caller should forget the key."""
         e = self._open.get(tenant_id)
         if e is None:
             return False
@@ -445,7 +504,7 @@ class TenantPool:
         if api_key is not None:
             h = key_hash(api_key)
             c = e.clients.get(h)
-            if c is not None and (c.unauthorized or drop):
+            if c is not None and c.unauthorized:
                 e.retired.append(e.clients.pop(h))
                 refused = c.unauthorized
         e.active = max(0, e.active - 1)
@@ -522,7 +581,10 @@ class Request:
     version: str
     headers: dict[str, str]
     body: bytes = b""
+    body_left: bool = False  # a body follows the head and has not been read yet
     held_by: str | None = None  # the tenant whose connection allowance this request is using
+    client_ip: str | None = None  # counted in `ip_requests` while the request is open
+    auth_cached: bool = False  # `_auth` answered from the resolver's cache
 
     @property
     def keep_alive(self) -> bool:
@@ -560,7 +622,7 @@ def _slow(m: Any) -> bool:
         args = p.get("arguments") if isinstance(p.get("arguments"), dict) else {}
         try:
             return int(args.get("wait_s") or 0) > 0
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return False
     return False
 
@@ -576,9 +638,12 @@ class McpHttpServer:
     def __init__(self, cfg: HttpConfig, *, resolver: KeyResolver | None = None):
         self.cfg = cfg
         self.resolver = resolver or KeyResolver(cfg)
-        self.call_slots = CallSlots(cfg.max_calls)
+        # Only a hub knows which tenants have priority; one slot of one would leave the rest none.
+        reserved = cfg.reserved_priority_calls if cfg.hub and cfg.max_calls > 1 else 0
+        self.call_slots = CallSlots(cfg.max_calls, reserved)
         self.pool = TenantPool(cfg.data_dir, call_slots=self.call_slots, poll_s=cfg.poll_s,
                                upgrade_url=cfg.upgrade_url)
+        self.ip_requests: dict[str, int] = {}  # requests in progress, by client address (max_ip_requests)
         self.sessions: dict[str, Session] = {}
         self._tenant_sessions: dict[str, set[str]] = {}
         self.inflight: dict[str, int] = {}  # tool calls running, by tenant
@@ -597,8 +662,8 @@ class McpHttpServer:
             sweeper.add_done_callback(self._background.discard)
         host, port = self._server.sockets[0].getsockname()[:2]
         mode = f"hub {self.cfg.admin_url}" if self.cfg.hub else f"relay {self.cfg.relay_url}"
-        log.info("agentring %s MCP over HTTP on http://%s:%d/mcp (%s, max %d calls)",
-                 __version__, host, port, mode, self.cfg.max_calls)
+        log.info("agentring %s MCP over HTTP on http://%s:%d/mcp (%s, max %d calls, %d for priority accounts)",
+                 __version__, host, port, mode, self.cfg.max_calls, self.call_slots.reserved)
         return host, port
 
     async def aclose(self) -> None:
@@ -630,13 +695,14 @@ class McpHttpServer:
             first = True
             while True:
                 try:
-                    req = await self._read_request(reader, IDLE_CONNECTION_S if not first else READ_TIMEOUT_S)
+                    req = await self._read_head(reader, IDLE_CONNECTION_S if not first else HEAD_TIMEOUT_S)
                 except HttpError as e:
                     await self._send(writer, e.status, self._error_body(e), e.headers, keep_alive=False)
                     return
                 if req is None:
                     return
                 first = False
+                req.client_ip = self._client_ip(req, writer)
                 keep = await self._handle(req, reader, writer)
                 if not keep:
                     return
@@ -656,7 +722,9 @@ class McpHttpServer:
                 if task is not None:
                     self._conns.discard(task)
 
-    async def _read_request(self, reader: asyncio.StreamReader, idle_s: float) -> Request | None:
+    async def _read_head(self, reader: asyncio.StreamReader, idle_s: float) -> Request | None:
+        """A request's line and headers, its framing checked. The body is left in the reader
+        (`body_left`): `_read_body` reads it once the request is authenticated."""
         try:
             head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), idle_s)
         except asyncio.IncompleteReadError as e:
@@ -689,22 +757,52 @@ class McpHttpServer:
         if te:
             if te != "chunked" or "content-length" in headers:
                 raise HttpError(400)
-            req.body = await asyncio.wait_for(self._read_chunked(reader), READ_TIMEOUT_S)
+            req.body_left = True
         elif "content-length" in headers:
             if not _CONTENT_LENGTH.fullmatch(headers["content-length"]):
                 raise HttpError(400)
             n = int(headers["content-length"])
             if n > self.cfg.max_body:
                 raise HttpError(413, f"request body over {self.cfg.max_body} bytes")
-            req.body = await asyncio.wait_for(reader.readexactly(n), READ_TIMEOUT_S)
+            req.body_left = n > 0
         elif req.method == "POST":
             raise HttpError(411)
         return req
 
-    async def _read_chunked(self, reader: asyncio.StreamReader) -> bytes:
+    async def _read_body(self, req: Request, reader: asyncio.StreamReader) -> None:
+        """The body, within READ_TIMEOUT_S in all and BODY_IDLE_S without progress (408)."""
+        if not req.body_left:
+            return
+        deadline = time.monotonic() + READ_TIMEOUT_S
+        if "transfer-encoding" in req.headers:
+            req.body = await self._read_chunked(reader, deadline)
+        else:
+            req.body = await self._read_exact(reader, int(req.headers["content-length"]), deadline)
+        req.body_left = False
+
+    @staticmethod
+    async def _within(aw: Any, deadline: float) -> Any:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise HttpError(408, "request body too slow")
+        try:
+            return await asyncio.wait_for(aw, min(BODY_IDLE_S, left))
+        except asyncio.TimeoutError:
+            raise HttpError(408, "request body too slow") from None
+
+    async def _read_exact(self, reader: asyncio.StreamReader, n: int, deadline: float) -> bytes:
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = await self._within(reader.read(min(n - len(buf), READ_CHUNK)), deadline)
+            if not chunk:
+                raise asyncio.IncompleteReadError(bytes(buf), n)
+            buf += chunk
+        return bytes(buf)
+
+    async def _read_chunked(self, reader: asyncio.StreamReader, deadline: float) -> bytes:
         async def line() -> bytes:
             try:
-                return await reader.readuntil(b"\r\n")
+                return await self._within(reader.readuntil(b"\r\n"), deadline)
             except asyncio.LimitOverrunError:
                 raise HttpError(400) from None
 
@@ -720,9 +818,21 @@ class McpHttpServer:
                 return bytes(body)
             if len(body) + size > self.cfg.max_body:
                 raise HttpError(413, f"request body over {self.cfg.max_body} bytes")
-            body += await reader.readexactly(size)
-            if await reader.readexactly(2) != b"\r\n":
+            body += await self._read_exact(reader, size, deadline)
+            if await self._read_exact(reader, 2, deadline) != b"\r\n":
                 raise HttpError(400)
+
+    def _client_ip(self, req: Request, writer: asyncio.StreamWriter) -> str | None:
+        """The client's address for `max_ip_requests`; None when not capped."""
+        if self.cfg.max_ip_requests <= 0:
+            return None
+        hops = self.cfg.trusted_proxy_hops
+        if hops > 0:
+            chain = [a.strip() for a in req.headers.get("x-forwarded-for", "").split(",") if a.strip()]
+            if len(chain) >= hops:
+                return chain[-hops]
+        peer = writer.get_extra_info("peername")
+        return str(peer[0]) if isinstance(peer, tuple) and peer else "?"
 
     @staticmethod
     def _error_body(e: HttpError) -> dict[str, Any]:
@@ -767,11 +877,19 @@ class McpHttpServer:
         t0 = time.monotonic()
         info: dict[str, Any] = {}
         status = 500
+        ip = req.client_ip
+        req.client_ip = None
         try:
             if req.path == "/healthz" and req.method == "GET":
                 status = 200
-                await self._send(writer, 200, {"ok": True}, keep_alive=req.keep_alive)
-                return req.keep_alive
+                await self._send(writer, 200, {"ok": True}, keep_alive=req.keep_alive and not req.body_left)
+                return req.keep_alive and not req.body_left
+            if ip is not None:
+                if self.ip_requests.get(ip, 0) >= self.cfg.max_ip_requests:
+                    raise HttpError(429, "too many requests at once from this address", {"retry-after": "5"},
+                                    rpc=True)
+                self.ip_requests[ip] = self.ip_requests.get(ip, 0) + 1
+                req.client_ip = ip
             if req.path != "/mcp":
                 raise HttpError(404)
             self._check_origin(req)
@@ -779,13 +897,14 @@ class McpHttpServer:
                 status, keep = await self._post(req, reader, writer, info)
                 return keep and req.keep_alive
             if req.method == "DELETE":
-                status = await self._delete(req, writer, info)
+                status = await self._delete(req, reader, writer, info)
                 return req.keep_alive
             raise HttpError(405, "use POST (this server opens no stream on GET)", {"allow": "POST, DELETE"})
         except HttpError as e:
             status = e.status
-            await self._send(writer, e.status, self._error_body(e), e.headers, keep_alive=req.keep_alive)
-            return req.keep_alive
+            keep = req.keep_alive and not req.body_left  # an unread body: the next request can't be found
+            await self._send(writer, e.status, self._error_body(e), e.headers, keep_alive=keep)
+            return keep
         finally:
             self._let_go(req)
             if req.path != "/healthz":
@@ -798,9 +917,9 @@ class McpHttpServer:
         if origin and "*" not in self.cfg.allowed_origins and origin.rstrip("/") not in self.cfg.allowed_origins:
             raise HttpError(403, "origin not allowed")
 
-    async def _auth(self, req: Request, info: dict[str, Any], *, fresh: bool = False) -> tuple[str, Tenant]:
-        """The request's key and tenant. `fresh` skips the resolver cache (a new session checks
-        that the key still works, e.g. right after the account was deleted)."""
+    async def _auth(self, req: Request, info: dict[str, Any]) -> tuple[str, Tenant]:
+        """The request's key and tenant, from its headers alone: nothing of the body is read
+        before this (see `_recheck` for a check without the cache)."""
         scheme, _, key = req.headers.get("authorization", "").partition(" ")
         key = key.strip()
         meta = self.cfg.oauth_resource_metadata
@@ -808,15 +927,8 @@ class McpHttpServer:
             raise _unauthorized(None, meta)
         if not _API_KEY.match(key):
             raise _unauthorized("invalid_token", meta)
-        if fresh:
-            self.resolver.forget(key)
-        try:
-            tenant = await self.resolver.resolve(key)
-        except Unauthorized:
-            raise _unauthorized("invalid_token", meta) from None
-        except UpstreamError:
-            raise HttpError(503, "cannot check the API key right now; try again", {"retry-after": "5"},
-                            rpc=True) from None
+        req.auth_cached = self.resolver.cached(key)
+        tenant = await self._resolve(key)
         info["tenant"] = tenant.tenant_id
         held = self.tenant_conns.get(tenant.tenant_id, 0)
         if held >= self.cfg.max_tenant_connections:
@@ -824,6 +936,42 @@ class McpHttpServer:
         self.tenant_conns[tenant.tenant_id] = held + 1
         req.held_by = tenant.tenant_id
         return key, tenant
+
+    async def _resolve(self, key: str) -> Tenant:
+        try:
+            return await self.resolver.resolve(key)
+        except Unauthorized:
+            raise _unauthorized("invalid_token", self.cfg.oauth_resource_metadata) from None
+        except UpstreamError:
+            raise HttpError(503, "cannot check the API key right now; try again", {"retry-after": "5"},
+                            rpc=True) from None
+
+    async def _recheck(self, key: str, tenant: Tenant) -> Tenant:
+        """The key checked again without the resolver's cache (e.g. right after the account was
+        deleted, or the token revoked); it must still be the same tenant's."""
+        self.resolver.forget(key)
+        now = await self._resolve(key)
+        if now.tenant_id != tenant.tenant_id:
+            self.resolver.forget(key)
+            raise _unauthorized("invalid_token", self.cfg.oauth_resource_metadata)
+        return now
+
+    async def _call_client(self, tenant: Tenant, key: str, tools: AgentringTools) -> RelayClient:
+        """Hub mode, for a phone call the relay just placed with an agent token: a token of the
+        call's own, so the voice AI can follow the call, end it and leave a message after the
+        request's token (an OAuth access token lives an hour) expires. Minted only here, once
+        per placed call, and only after the request's token passed a check without the cache."""
+        try:
+            await self._recheck(key, tenant)
+        except HttpError as e:
+            if e.status == 401:
+                tools.client.unauthorized = True  # the request's end forgets it (see `_finish`)
+                raise ToolError("this token is no longer valid: sign in again") from None
+            raise ToolError("cannot check the token right now; try again") from None
+        token = await self.resolver.mint_agent_token(tenant.tenant_id)
+        if token is None:
+            return tools.client  # the hub can't give one: go on with the request's own
+        return self.pool.call_client(tenant.tenant_id, token)
 
     def _let_go(self, req: Request) -> None:
         """The other end of `_auth`'s count. By request, not by connection: behind a proxy one
@@ -835,6 +983,13 @@ class McpHttpServer:
             else:
                 self.tenant_conns.pop(req.held_by, None)
             req.held_by = None
+        if req.client_ip is not None:
+            n = self.ip_requests.get(req.client_ip, 0) - 1
+            if n > 0:
+                self.ip_requests[req.client_ip] = n
+            else:
+                self.ip_requests.pop(req.client_ip, None)
+            req.client_ip = None
 
     def _session(self, req: Request, tenant: Tenant) -> Session | None:
         sid = req.headers.get("mcp-session-id")
@@ -859,28 +1014,49 @@ class McpHttpServer:
                 self._tenant_sessions.pop(s.tenant_id, None)
 
     def _new_session(self, tenant: Tenant, version: str) -> Session:
-        """A tenant's new session can only push out that tenant's own idle ones: it is at its
-        cap, or the table is full. The one exception is sessions already expired, of anyone."""
+        """A tenant at its cap makes room by ending its own least recently used idle session.
+        A full table drops expired sessions, then the least recently used idle session of the
+        tenant holding the most: a few accounts can't fill it and lock everyone else out. A
+        session in use (a request running) is never ended; a client whose session was ended gets
+        a 404 and initializes again."""
         now = time.monotonic()
+        too_many = HttpError(429, "too many MCP sessions; end some, or send requests without one",
+                             {"retry-after": "30"}, rpc=True)
         if len(self.sessions) >= MAX_SESSIONS:
             for sid in [sid for sid, s in self.sessions.items() if not s.running and now - s.last_seen > SESSION_IDLE_S]:
                 self._drop_session(sid)
         own = self._tenant_sessions.get(tenant.tenant_id, set())
-        excess = max(len(own) + 1 - MAX_SESSIONS_PER_TENANT, len(self.sessions) + 1 - MAX_SESSIONS, 0)
-        if excess:
+        excess = len(own) + 1 - MAX_SESSIONS_PER_TENANT
+        if excess > 0:
             idle = sorted((self.sessions[sid].last_seen, sid) for sid in own if not self.sessions[sid].running)
             if len(idle) < excess:
-                raise HttpError(429, "too many MCP sessions; end some, or send requests without one",
-                                {"retry-after": "30"}, rpc=True)
+                raise too_many
             for _, sid in idle[:excess]:
                 self._drop_session(sid)
+        while len(self.sessions) >= MAX_SESSIONS:
+            victim = self._lru_idle_session_of_the_largest()
+            if victim is None:
+                raise too_many
+            self._drop_session(victim)
         s = Session(secrets.token_urlsafe(32), tenant.tenant_id, version, now)
         self.sessions[s.sid] = s
         self._tenant_sessions.setdefault(tenant.tenant_id, set()).add(s.sid)
         return s
 
-    async def _delete(self, req: Request, writer: asyncio.StreamWriter, info: dict[str, Any]) -> int:
+    def _lru_idle_session_of_the_largest(self) -> str | None:
+        """The least recently used idle session of the tenant with the most sessions (of those
+        with an idle one)."""
+        for _, tid in sorted(((len(sids), tid) for tid, sids in self._tenant_sessions.items()), reverse=True):
+            idle = [(self.sessions[sid].last_seen, sid) for sid in self._tenant_sessions[tid]
+                    if not self.sessions[sid].running]
+            if idle:
+                return min(idle)[1]
+        return None
+
+    async def _delete(self, req: Request, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
+                      info: dict[str, Any]) -> int:
         _, tenant = await self._auth(req, info)
+        await self._read_body(req, reader)
         if "mcp-session-id" not in req.headers:
             raise HttpError(400, "Mcp-Session-Id header needed")
         s = self._session(req, tenant)
@@ -893,12 +1069,8 @@ class McpHttpServer:
 
     async def _post(self, req: Request, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
                     info: dict[str, Any]) -> tuple[int, bool]:
-        try:
-            body: Any = json.loads(req.body)
-        except ValueError:
-            body = _UNPARSABLE
-        # A new session re-checks the key without the cache (e.g. right after the account was deleted).
-        key, tenant = await self._auth(req, info, fresh=isinstance(body, dict) and body.get("method") == "initialize")
+        # The key first, from the headers: a request without a good one never gets its body read.
+        key, tenant = await self._auth(req, info)
         ctype = req.headers.get("content-type", "application/json").split(";")[0].strip().lower()
         if ctype != "application/json":
             raise HttpError(415, "send application/json", rpc=True)
@@ -906,6 +1078,14 @@ class McpHttpServer:
         if version is not None and version not in PROTOCOL_VERSIONS:
             raise HttpError(400, f"unsupported MCP-Protocol-Version {version}; supported: "
                             f"{', '.join(PROTOCOL_VERSIONS)}", rpc=True)
+        await self._read_body(req, reader)
+        try:
+            body: Any = parse_json(req.body)
+        except ValueError:
+            body = _UNPARSABLE
+        # A new session re-checks the key without the cache (e.g. right after the account was deleted).
+        if isinstance(body, dict) and body.get("method") == "initialize" and req.auth_cached:
+            tenant = await self._recheck(key, tenant)
         if body is _UNPARSABLE:
             await self._send(writer, 400, rpc_response(None, error=(-32700, "parse error")), keep_alive=req.keep_alive)
             return 400, True
@@ -949,25 +1129,21 @@ class McpHttpServer:
         if cost and self.inflight.get(tenant.tenant_id, 0) + cost > self.cfg.max_inflight:
             raise HttpError(429, f"too many tool calls at once (limit {self.cfg.max_inflight})", {"retry-after": "5"},
                             rpc=True)
-        # A phone call can outlast a short-lived agent token (an OAuth access token lives an hour
-        # and may be minutes from its end): the call gets a token of its own, so the voice AI can
-        # still follow the call, end it and leave a message when the request's token has expired.
-        run_key = key
-        if self.cfg.hub and key.startswith("at_") and any(_is_call(m) for m in requests):
-            run_key = await self.resolver.mint_agent_token(tenant.tenant_id) or key
-        running = self.inflight.get(tenant.tenant_id, 0)  # again: minting awaited
-        if cost and running + cost > self.cfg.max_inflight:
-            raise HttpError(429, f"too many tool calls at once (limit {self.cfg.max_inflight})", {"retry-after": "5"},
-                            rpc=True)
-        tools = self.pool.acquire(tenant, run_key)
-        self.inflight[tenant.tenant_id] = running + cost
+        tools = self.pool.acquire(tenant, key)
+        if self.cfg.hub:
+            tools.call_priority = lambda: self.resolver.tenant_priority(tenant.tenant_id)
+        if self.cfg.hub and key.startswith("at_"):
+            # A phone call can outlast a short-lived agent token: it gets one of its own, but only
+            # once the relay has placed it (see `_call_client`).
+            tools.call_client = lambda: self._call_client(tenant, key, tools)
+        self.inflight[tenant.tenant_id] = self.inflight.get(tenant.tenant_id, 0) + cost
         tasks: list[tuple[dict[str, Any], asyncio.Task]] = []
         for m in requests:
             t = asyncio.create_task(handle_rpc(tools, m))
             tasks.append((m, t))
             if session is not None:
                 session.running[m["id"]] = t
-        done_all = asyncio.ensure_future(self._finish(tenant, key, session, tasks, cost, run_key))
+        done_all = asyncio.ensure_future(self._finish(tenant, key, session, tasks, cost))
         self._background.add(done_all)
         done_all.add_done_callback(self._background.discard)
 
@@ -975,7 +1151,7 @@ class McpHttpServer:
         if not stream:
             if await self._client_left(tasks, reader, writer):
                 return 200, False
-            if self._refused_oauth_token(key, run_key, tools, tasks):
+            if self._refused_oauth_token(key, tools, tasks):
                 raise _unauthorized("invalid_token", self.cfg.oauth_resource_metadata)
             out = [r for r in (_outcome(m, t) for m, t in tasks) if r is not None]
             if not out:  # all cancelled
@@ -1001,20 +1177,18 @@ class McpHttpServer:
                 return True
         return False
 
-    def _refused_oauth_token(self, key: str, run_key: str, tools: AgentringTools,
+    def _refused_oauth_token(self, key: str, tools: AgentringTools,
                              tasks: list[tuple[dict[str, Any], asyncio.Task]]) -> bool:
         """With OAuth on, a short-lived agent token the relay refused during the request (it
         expired, or a relay restart dropped it) is answered with an HTTP 401 rather than tool
         errors, so the client refreshes its token and retries. A refused key means nothing
         reached the relay. Never after a phone call: its result must not be lost."""
-        return (self.cfg.oauth_resource_metadata is not None and key.startswith("at_") and run_key == key
+        return (self.cfg.oauth_resource_metadata is not None and key.startswith("at_")
                 and tools.client.unauthorized and not any(_is_call(m) for m, _ in tasks))
 
     async def _finish(self, tenant: Tenant, key: str, session: Session | None,
-                      tasks: list[tuple[dict[str, Any], asyncio.Task]], cost: int, run_key: str | None = None) -> None:
-        """Releases the tenant once every request of a POST is done (even after the client left).
-        `run_key` is the token the tools ran with, when it is not the request's own (a call's)."""
-        run_key = run_key or key
+                      tasks: list[tuple[dict[str, Any], asyncio.Task]], cost: int) -> None:
+        """Releases the tenant once every request of a POST is done (even after the client left)."""
         try:
             await asyncio.gather(*(t for _, t in tasks), return_exceptions=True)
         finally:
@@ -1027,7 +1201,7 @@ class McpHttpServer:
                 self.inflight[tenant.tenant_id] = left
             else:
                 self.inflight.pop(tenant.tenant_id, None)
-            if self.pool.release(tenant.tenant_id, run_key, drop=run_key != key):
+            if self.pool.release(tenant.tenant_id, key):
                 self.resolver.forget(key)  # rotated or revoked: the next request gets an HTTP 401
                 try:
                     await self._reap(tenant.tenant_id)  # or the whole tenant is gone

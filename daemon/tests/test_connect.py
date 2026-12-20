@@ -235,3 +235,18 @@ def test_cli(homes: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert r.exit_code == 0, r.output
     out = json.loads(r.output)
     assert [s["status"] for s in out["steps"]] == ["added", "added", "added", "skipped"]
+
+
+def test_files_with_a_key_end_up_private_whatever_their_mode_was(homes: Path) -> None:
+    env = homes / "hermes" / ".env"
+    env.parent.mkdir(parents=True, exist_ok=True)
+    env.write_text("OTHER=1\n")
+    env.chmod(0o644)
+    cfg = homes / "hermes" / "config.yaml"
+    cfg.write_text("model: x\n")
+    cfg.chmod(0o644)
+    c.connect("hermes", url="https://agentring.io/mcp", api_key="ak_secret")
+    assert stat.S_IMODE(env.stat().st_mode) == 0o600
+    assert stat.S_IMODE(cfg.stat().st_mode) == 0o600
+    bak = cfg.with_name("config.yaml.bak-agentring")
+    assert bak.exists() and stat.S_IMODE(bak.stat().st_mode) == 0o600

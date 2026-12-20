@@ -37,6 +37,7 @@ END_CALL = "end_call"
 # Warn the user this long before a hosted relay cuts the call for the plan's minutes: enough
 # for one sentence and a goodbye, with the relay polled every few seconds.
 MINUTES_LOW_MS = 40_000
+TIME_UP_WARN_S = 30.0  # how long before a call's maximum length the voice AI is told to wrap up
 # The call publishes at 48 kHz whatever the model speaks: some phones (an Infinix on Android 13)
 # play a 24 kHz track as silence, while the 48 kHz echo path plays everywhere (issue #38).
 PLAY_RATE = 48_000
@@ -97,6 +98,10 @@ class Prompts:
     tool_timeout: str = "Still running after {seconds} s; it carries on in the background. Tell the user."
     # When a hosted relay is about to end the call because the plan's call minutes run out
     # (`time_left_ms` on the call). "" says nothing.
+    # Shortly before the call reaches its longest length (`max_duration_s`, or the provider's
+    # own session limit), so it ends with a goodbye rather than the line dropping. "" says nothing.
+    time_up: str = ("(This call reaches its maximum length in about {seconds} seconds and then ends by itself.) "
+                    "Tell the user in one short sentence, then wrap up and say goodbye.")
     minutes_low: str = ("(The user's plan has about {seconds} seconds of call time left this month; then the call "
                         "ends by itself.) Tell them in one short sentence, then wrap up and say goodbye.")
     # Added to the instructions when the call has tools: some models go quiet until a tool answers,
@@ -486,9 +491,24 @@ class CallSession:
         await self.backend.send_text(first.format(names=self.names(), reason=self.info.reason), respond=True)
         self._tasks += [asyncio.create_task(self._send_loop()), asyncio.create_task(self._model_loop()),
                         asyncio.create_task(self._notes_loop())]
-        limit = self.agent.max_duration_s or ((self.backend.max_session_s - 60) if self.backend.max_session_s else None)
+        await self._until_done()
+
+    async def _until_done(self) -> None:
+        """Waits for the call's end, or ends it at its maximum length: the shorter of the agent's
+        `max_duration_s` and the provider's session limit (less a minute). The model is told to
+        wrap up TIME_UP_WARN_S before."""
+        limits = [x for x in (self.agent.max_duration_s,
+                              (self.backend.max_session_s - 60) if self.backend.max_session_s else None) if x]
+        limit = min(limits) if limits else None
+        warn = TIME_UP_WARN_S if limit and self.prompts.time_up and limit > 2 * TIME_UP_WARN_S else 0
         try:
-            await asyncio.wait_for(self.done.wait(), limit)
+            if warn:
+                try:
+                    await asyncio.wait_for(self.done.wait(), limit - warn)
+                    return
+                except asyncio.TimeoutError:
+                    self.notify(self.prompts.time_up.format(seconds=int(warn)), respond=True)
+            await asyncio.wait_for(self.done.wait(), warn or limit)
         except asyncio.TimeoutError:
             self.finish("max_duration")
 

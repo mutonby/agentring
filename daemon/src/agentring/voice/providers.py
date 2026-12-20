@@ -32,7 +32,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from ..config import secret
+from ..config import ConfigError, secret
 
 DEFAULT_PROVIDER = "gemini"
 LANGUAGE_LINE = "Speak {language} from your first word, unless the user speaks another language."
@@ -181,9 +181,13 @@ def resolve_voice(provider: str | None = None, model: str | None = None, voice: 
     p = PROVIDERS.get(name)
     if p is None:
         raise VoiceConfigError(f"unknown voice provider {name!r}: use one of {', '.join(PROVIDERS)}")
-    key = secret(p.key_env)
+    try:
+        key = secret(p.key_env)
+    except ConfigError as e:
+        raise VoiceConfigError(str(e)) from None
     if not key and p.key_required:
-        raise VoiceConfigError(f"{p.label} needs {p.key_env} (environment or ~/.agentring/.env)")
+        raise VoiceConfigError(f"{p.label} needs {p.key_env} (environment or ~/.agentring/.env; "
+                               f"or {p.key_env}_FILE, a file holding it)")
     url = (secret("AGENTRING_VOICE_URL") or p.default_url) if p.default_url else None
     if url and not url.startswith(("ws://", "wss://")):
         raise VoiceConfigError(f"AGENTRING_VOICE_URL must start with ws:// or wss://, not {url!r}")

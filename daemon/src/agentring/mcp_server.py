@@ -16,8 +16,11 @@ import asyncio
 import copy
 import json
 import logging
+import math
 import os
+import re
 import sys
+import unicodedata
 import threading
 import time
 from collections.abc import Awaitable, Callable
@@ -55,14 +58,19 @@ INSTRUCTIONS = (
 )
 
 CALLER_NAME_MAX = 64  # the relay's limit on a call's agent_name
+REASON_MAX = 500  # the relay's limit on a call's reason
+CONTEXT_MAX = 8000  # what the calling agent tells the voice AI; it goes into the voice AI's instructions
+TEXT_MAX = 4000  # the relay's limit on a message
+VOICE_MAX = 64
+ID_MAX = 128  # reply_to: a msg_id or call_id
 
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "send_message",
         "description": "Send a text message to the user's phone (it shows as a notification they can reply to).",
         "inputSchema": {"type": "object", "properties": {
-            "text": {"type": "string", "description": "The message, max 4000 characters."},
-            "reply_to": {"type": "string", "description": "Optional msg_id or call_id this answers."},
+            "text": {"type": "string", "maxLength": TEXT_MAX, "description": "The message, max 4000 characters."},
+            "reply_to": {"type": "string", "maxLength": ID_MAX, "description": "Optional msg_id or call_id this answers."},
         }, "required": ["text"]},
     },
     {
@@ -82,13 +90,15 @@ TOOLS: list[dict[str, Any]] = [
                         "are sent as a message, `fallback_msg_id`: read replies with get_replies; not when this "
                         "server rings only some phones: then nothing is sent and `fallback_msg_id` is null)."),
         "inputSchema": {"type": "object", "properties": {
-            "reason": {"type": "string", "description": "Why you are calling, one sentence; shown on the phone."},
-            "context": {"type": "string", "description": ("What the voice AI should know, tell or ask the user "
-                                                           "(it knows nothing else about your work).")},
+            "reason": {"type": "string", "maxLength": REASON_MAX,
+                       "description": "Why you are calling, one sentence; shown on the phone."},
+            "context": {"type": "string", "maxLength": CONTEXT_MAX,
+                        "description": ("What the voice AI should know, tell or ask the user (it knows nothing "
+                                        "else about your work), max 8000 characters.")},
             "urgent": {"type": "boolean", "description": "Ring like an alarm, bypassing Do Not Disturb if allowed."},
             "caller_name": {"type": "string", "maxLength": CALLER_NAME_MAX,
                             "description": "Caller name the phone shows, e.g. \"Claude Code\" (default: the server's)."},
-            "voice": {"type": "string", "description": ("The voice AI's voice: \"male\", \"female\" or one of the "
+            "voice": {"type": "string", "maxLength": VOICE_MAX, "description": ("The voice AI's voice: \"male\", \"female\" or one of the "
                                                          "voice provider's voice names (default: the one the user picked in the app, "
                                                          "else the server's).")},
         }, "required": ["reason"]},
@@ -103,6 +113,46 @@ TOOLS: list[dict[str, Any]] = [
 
 class ToolError(Exception):
     """Reported to the agent as a tool error (isError), not a protocol error."""
+
+
+def check_text(name: str, value: Any, limit: int, *, required: bool = False) -> str | None:
+    """A free-text tool argument: a string of at most `limit` characters (None if optional and absent)."""
+    if value is None and not required:
+        return None
+    if not isinstance(value, str) or (required and not value.strip()):
+        raise ToolError(f"{name} must be a{' non-empty' if required else ''} string")
+    if len(value) > limit:
+        raise ToolError(f"{name} is longer than {limit} characters ({len(value)}); shorten it")
+    return value
+
+
+def one_line(text: str) -> str:
+    """`text` without control or format characters (newlines, bidi overrides...), spaces collapsed:
+    for short labels that end up in other people's prompts and screens, like a caller name."""
+    kept = "".join(" " if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") else ch for ch in text)
+    return re.sub(r"\s+", " ", kept).strip()
+
+
+def finite_float(raw: str) -> float:
+    """`parse_float` for json.loads: 1e999 is not a number we take (int() of it raises)."""
+    f = float(raw)
+    if not math.isfinite(f):
+        raise ValueError("number out of range")
+    return f
+
+
+def no_constants(name: str) -> Any:
+    """`parse_constant` for json.loads: NaN and Infinity are not JSON."""
+    raise ValueError(f"{name} is not valid JSON")
+
+
+def parse_json(data: str | bytes) -> Any:
+    """Strict JSON for protocol messages. ValueError for anything that is not, including input
+    nested too deeply to parse (RecursionError) and non-finite numbers."""
+    try:
+        return json.loads(data, parse_float=finite_float, parse_constant=no_constants)
+    except RecursionError:
+        raise ValueError("nested too deeply") from None
 
 
 class _Busy:
@@ -124,14 +174,20 @@ class _Busy:
 
 class CallSlots:
     """A cap on concurrent voice calls, shared by every user of one server (each call holds a
-    voice AI session and its audio). Used from the event loop only."""
+    voice AI session and its audio). `reserved` of them only priority users can take (hosted:
+    paid plans), so free accounts can't hold every line. Used from the event loop only."""
 
-    def __init__(self, limit: int):
+    def __init__(self, limit: int, reserved: int = 0):
         self.limit = max(0, limit)
+        self.reserved = min(max(0, reserved), self.limit)
         self.used = 0
 
-    def try_acquire(self) -> bool:
-        if self.used >= self.limit:
+    def needs_priority(self) -> bool:
+        """Whether only a priority user could get a slot now."""
+        return self.reserved > 0 and self.used >= self.limit - self.reserved
+
+    def try_acquire(self, priority: bool = True) -> bool:
+        if self.used >= (self.limit if priority else self.limit - self.reserved):
             return False
         self.used += 1
         return True
@@ -185,6 +241,17 @@ class AgentringTools:
         self.before_tool = before_tool
         self.upgrade_url = upgrade_url
         self.poll_s = poll_s
+        # The relay client a phone call runs with, once it is about to be placed (after its
+        # arguments, the call lock and a call slot): the HTTP server mints a token of its own for
+        # it in hub mode. None = this request's client.
+        self.call_client: Callable[[], Awaitable[RelayClient]] | None = None
+        # Whether this user may take the call slots kept for priority users (hub mode: the
+        # tenant's `priority`). None = no such distinction: every slot is theirs.
+        self.call_priority: Callable[[], Awaitable[bool]] | None = None
+        # The relay address `status` shows, when `relay_url` is internal (hub mode); and whether
+        # relay connection errors keep their details (URL, network error) to the server's log.
+        self.public_relay_url: str | None = None
+        self.hide_relay_details = False
         self._call_lock = asyncio.Lock()
         self._db = threading.Lock()  # tool calls run concurrently, each in a thread
         self._busy = _Busy()  # worker threads still running (also ones whose request was cancelled)
@@ -202,6 +269,8 @@ class AgentringTools:
         self.store.close()
 
     async def send_message(self, text: str, reply_to: str | None = None) -> dict[str, Any]:
+        check_text("text", text, TEXT_MAX, required=True)
+        check_text("reply_to", reply_to, ID_MAX)
         m = await asyncio.to_thread(self.client.post_message, text, reply_to=reply_to)
         await asyncio.to_thread(self._record_sent, m)  # not on the event loop: get_replies may hold the lock
         return {"msg_id": m["msg_id"]}
@@ -247,6 +316,8 @@ class AgentringTools:
                  "at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["created_at"] / 1000))} for r in rows]
 
     async def get_replies(self, wait_s: int = 0) -> dict[str, Any]:
+        if isinstance(wait_s, bool) or not isinstance(wait_s, (int, float)) or not math.isfinite(wait_s):
+            raise ToolError("wait_s must be a number of seconds")
         deadline = time.monotonic() + max(0, min(int(wait_s), 3600))
         while True:
             cancelled = threading.Event()
@@ -269,25 +340,32 @@ class AgentringTools:
         v = st.get("voice") if isinstance(st, dict) else None
         return v if isinstance(v, str) and v else None
 
+    async def client_for_call(self) -> RelayClient:
+        """The relay client for a call about to be placed (see `call_client`)."""
+        return await self.call_client() if self.call_client is not None else self.client
+
     async def call(self, reason: str, context: str | None = None, urgent: bool = False,
                    caller_name: str | None = None, voice: str | None = None) -> dict[str, Any]:
         try:
             from .voice import CallInfo
             from .voice.agents import AgentsConfigError, load_agents
-            from .voice.quick import DEFAULT_INSTRUCTIONS, build_agent, missed_call_message
+            from .voice.quick import (DEFAULT_INSTRUCTIONS, FENCED_ANSWERED, build_agent, call_instructions,
+                                      missed_call_message)
         except ImportError:
             raise ToolError("voice support is not installed: install agentring with the [voice] extra") from None
         from .voice.providers import VoiceConfigError, pick_voice, resolve_voice
 
+        check_text("reason", reason, REASON_MAX, required=True)
+        context = check_text("context", context, CONTEXT_MAX)
+        if not isinstance(urgent, bool):
+            raise ToolError("urgent must be true or false")
         agent_name = self.agent_name
         if caller_name is not None:
-            if not isinstance(caller_name, str) or not caller_name.strip():
+            check_text("caller_name", caller_name, CALLER_NAME_MAX)
+            agent_name = one_line(caller_name)  # it reaches the phone's call screen and the voice AI
+            if not agent_name:
                 raise ToolError("caller_name must be a non-empty string")
-            agent_name = caller_name.strip()
-            if len(agent_name) > CALLER_NAME_MAX:
-                raise ToolError(f"caller_name is longer than {CALLER_NAME_MAX} characters")
-        if voice is not None and not isinstance(voice, str):
-            raise ToolError("voice must be a string")
+        check_text("voice", voice, VOICE_MAX)
         try:  # AGENTRING_VOICE_PROVIDER/_MODEL/_NAME, like `call --ai`
             choice = resolve_voice()
             if voice is not None:
@@ -308,12 +386,14 @@ class AgentringTools:
                 agents = load_agents(self.agents_file)
             except AgentsConfigError as e:
                 raise ToolError(str(e)) from None
-        instructions = DEFAULT_INSTRUCTIONS
-        if context:
-            instructions += f"\n\nWhat the agent that asked for this call wants you to know, tell or ask:\n{context}"
+        # Fenced as data: they come from another program, which may pass on text it read elsewhere.
+        instructions = DEFAULT_INSTRUCTIONS + "\n\n" + call_instructions(reason, context)
+        priority = self.call_priority is None
+        if self.call_slots is not None and not priority and self.call_slots.needs_priority():
+            priority = await self.call_priority()  # only asked when it matters
         if self._call_lock.locked():
             raise ToolError("already on a call")
-        if self.call_slots is not None and not self.call_slots.try_acquire():
+        if self.call_slots is not None and not self.call_slots.try_acquire(priority):
             raise ToolError("busy: this server is on as many calls as it allows; try again in a few minutes, "
                             "or use send_message")
         try:
@@ -321,13 +401,24 @@ class AgentringTools:
                 built = await build_agent(choice, instructions=instructions, agents=agents,
                                           before_tool=self.before_tool)
                 p = built.agent.prompts
-                built.agent.prompts = replace(p, minutes_low=with_upgrade_hint(p.minutes_low, self.upgrade_url))
+                built.agent.prompts = replace(p, minutes_low=with_upgrade_hint(p.minutes_low, self.upgrade_url),
+                                              answered=FENCED_ANSWERED)
                 try:
                     created = await asyncio.to_thread(self.client.create_call, reason,
                                                       priority="urgent" if urgent else "normal",
                                                       agent_name=agent_name, device_ids=self.device_ids)
-                    r = await built.agent.run(CallInfo(created["call"]["call_id"], reason, device_ids=self.device_ids),
-                                              created["join"], relay=self.client)
+                    call_id = created["call"]["call_id"]
+                    # Only for a call the relay placed: a refused one (quota, rate limit) costs nothing.
+                    try:
+                        client = await self.client_for_call()
+                    except BaseException:
+                        try:
+                            await asyncio.to_thread(self.client.end_call, call_id)
+                        except Exception as e:
+                            log.warning("could not end call %s: %s", call_id, e)
+                        raise
+                    r = await built.agent.run(CallInfo(call_id, reason, device_ids=self.device_ids),
+                                              created["join"], relay=client)
                 finally:
                     await built.aclose()  # agents' late answers are stopped; the user got the gist on the call
         finally:
@@ -336,35 +427,35 @@ class AgentringTools:
         # A targeted call is private to its phones, and a message reaches every paired phone.
         if not r.answered and self.device_ids is None:
             try:  # nobody answered: leave the reason (and context) where the user can reply
-                r.fallback_msg_id = await asyncio.to_thread(missed_call_message, self.client, r.call_id, reason, context)
+                r.fallback_msg_id = await asyncio.to_thread(missed_call_message, client, r.call_id, reason, context)
             except RelayError as e:
                 log.warning("could not send the missed-call message: %s", e)
         out = asdict(r)
         if r.answered and r.end_reason != "end_call":
-            note = await self.quota_cutoff_note(r.call_id)
+            note = await self.quota_cutoff_note(r.call_id, client)
             if note:
                 out["note"] = note
         elif not r.answered:
-            note = await self.cannot_ring_note(r.call_id)
+            note = await self.cannot_ring_note(r.call_id, client)
             if note:
                 out["note"] = note
         out["transcript"] = [{"who": "user" if role == "user" else "voice_ai", "text": t} for role, t in r.transcript]
         return out
 
-    async def cannot_ring_note(self, call_id: str) -> str | None:
+    async def cannot_ring_note(self, call_id: str, client: RelayClient | None = None) -> str | None:
         """A note for the agent when the phone got the call but could not ring (the relay's
         `end_reason` for a missed call: Do Not Disturb, a blocked caller...)."""
         try:
-            call = await asyncio.to_thread(self.client.get_call, call_id)
+            call = await asyncio.to_thread((client or self.client).get_call, call_id)
         except Exception as e:  # only a hint: never let it spoil the call's result
             log.debug("no call state for the note: %s", e)
             return None
         return CANNOT_RING_NOTES.get(call.get("end_reason") or "") if call.get("state") == "missed" else None
 
-    async def quota_cutoff_note(self, call_id: str) -> str | None:
+    async def quota_cutoff_note(self, call_id: str, client: RelayClient | None = None) -> str | None:
         """A note for the agent when the relay ended the call because the month's minutes ran out."""
         try:
-            call = await asyncio.to_thread(self.client.get_call, call_id)
+            call = await asyncio.to_thread((client or self.client).get_call, call_id)
         except RelayError:
             return None
         if call.get("end_reason") != "quota":
@@ -374,7 +465,7 @@ class AgentringTools:
     async def status(self) -> dict[str, Any]:
         st = await asyncio.to_thread(self.client.status)
         devices = await asyncio.to_thread(self.client.list_devices)
-        return {"relay": self.relay_url, "relay_status": st,
+        return {"relay": self.public_relay_url or self.relay_url, "relay_status": st,
                 "phones": [{"device_id": d["device_id"], "name": d["name"]} for d in devices]}
 
 
@@ -382,6 +473,8 @@ class AgentringTools:
 # ------------------------------------------------------------------ JSON-RPC (both transports)
 
 TOOL_NAMES = frozenset(t["name"] for t in TOOLS)
+# RelayClient errors that name the relay's address (see `hide_relay_details`).
+RELAY_TRANSPORT_ERRORS = frozenset({"unreachable", "redirect", "bad_response"})
 
 
 def valid_id(rid: Any) -> bool:
@@ -443,6 +536,9 @@ async def call_tool(tools: AgentringTools, name: Any, args: Any) -> dict[str, An
         return _tool_error(f"bad arguments: {e}")
     except RelayError as e:
         text = str(e)
+        if e.code in RELAY_TRANSPORT_ERRORS and getattr(tools, "hide_relay_details", False):
+            log.warning("tool %s: %s", name, text)  # the details (relay address, network error) stay here
+            text = f"{e.code}: the relay can't be reached right now; try again in a minute"
         if e.code == "quota_exceeded":
             text += " " + quota_note(tools.upgrade_url)
         return _tool_error(text)
@@ -500,7 +596,7 @@ class McpServer:
 
     async def handle(self, line: str) -> None:
         try:
-            msg = json.loads(line)
+            msg = parse_json(line)
         except ValueError:
             await self.send(rpc_response(None, error=(-32700, "parse error")))
             return

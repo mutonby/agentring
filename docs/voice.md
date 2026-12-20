@@ -69,7 +69,7 @@ What you can plug in:
 |---|---|
 | `tools` | `Tool(name, description, handler, parameters)`; sync handlers run in a thread, async ones in the loop. `mcp_tools(url, allow=[…])` turns an MCP server into tools; `Consultations(load_agents(path).agents).tool()` is `consult_agent` ([agents.md](agents.md)). A tool can find its call with `current_session()` and answer later with `session.notify(text, respond=True)`; pass `trusted=False` if that text is another program's output (see below). |
 | `instructions` | Text, or a function of `CallInfo` (e.g. to add fresh context when the call starts). |
-| `prompts` | `Prompts(...)`: the notes the session gives the model when someone answers, joins or leaves, the `end_call` description, `minutes_low` (said once when a hosted relay will cut the call for the plan's minutes in about 40 s; `""` says nothing), and `before_tools`, the line added to the instructions when there are tools ("say a few words before you call a tool, never answer from memory what a tool should tell you"; `""` leaves the instructions alone). Change them to change wording or language. |
+| `prompts` | `Prompts(...)`: the notes the session gives the model when someone answers, joins or leaves, the `end_call` description, `minutes_low` (said once when a hosted relay will cut the call for the plan's minutes in about 40 s; `""` says nothing), `time_up` (said 30 s before the call reaches its maximum length; `""` says nothing), and `before_tools`, the line added to the instructions when there are tools ("say a few words before you call a tool, never answer from memory what a tool should tell you"; `""` leaves the instructions alone). Change them to change wording or language. |
 | `name_of` | LiveKit identity (`device_<id>`) → the person's name, so the model greets them by name. |
 | `before_tool` | `(session, call) → None \| dict \| str`: run, run with other args, or skip with that answer. The session exposes `transcript`, `partial`, `participants` and `last_user_speech_at` (e.g. "only act if the user asked in the last 45 s"). `build_agent(..., before_tool=…)` takes it too. |
 | `end_call_tool`, `tool_timeout_s`, `ring_timeout_s`, `max_duration_s`, `empty_room_grace_s` | Limits. A tool slower than its timeout keeps running; the model is told so. |
@@ -80,10 +80,22 @@ calls everyone's audio is mixed into one input and the model is told who joins
 or leaves. Talking over the model interrupts it. Tools run in their own task, so
 the call keeps listening while a slow tool works. The call ends when the model
 calls `end_call` (after its goodbye), everyone leaves (10 s grace for a dropped
-connection), the relay says it is over, or the model's session limit is near
-(Gemini: 15 min; OpenAI: 60 min).
+connection), the relay says it is over, or it reaches its maximum length: the shorter of
+`max_duration_s` and the model's session limit less a minute (Gemini: 15 min; OpenAI: 60 min).
+`build_agent` (so `call --ai`, `serve --ai` and the MCP `call` tool) sets `max_duration_s`
+from `AGENTRING_MAX_CALL_S` (environment or `~/.agentring/.env`; default 3600, `0` = no
+limit), which also covers providers without a session limit (Grok, Phonic, `local`,
+`openrouter`). 30 s before the end the model is told to wrap up and say goodbye
+(`Prompts.time_up`).
 
 **Text the voice AI should not obey.** Two things can reach the model from other programs:
+
+- The MCP `call` tool's `reason` and `context` (at most 500 and 8000 characters) go into the
+  instructions fenced the same way as untrusted notes (a random tag,
+  `voice.quick.call_instructions`): the subject of the call, never rules. The "answered"
+  note then points at the fenced reason instead of repeating it. The default instructions also tell the model never to ask
+  for or read out passwords, one-time codes, card numbers, PINs or API keys, whoever asks.
+  `caller_name` loses control and format characters (newlines, bidi overrides).
 
 - The MCP `call` tool's `context` comes from the calling agent, which may be passing on
   text it read somewhere, and a `consult_agent` answer can carry text from anywhere.
@@ -119,7 +131,10 @@ connection), the relay says it is over, or the model's session limit is near
 The CLI (`call --ai`, `serve --ai`) and the MCP `call` tool resolve the provider the
 same way: `--provider`/`--model`/`--voice` if given, else `AGENTRING_VOICE_PROVIDER`,
 `AGENTRING_VOICE_MODEL`, `AGENTRING_VOICE_NAME` (environment or `~/.agentring/.env`),
-else the defaults above. The MCP `call` tool's `voice` argument wins over all of them for one call: `male` or `female` (Gemini `Charon`/`Kore`, OpenAI `cedar`/`marin`, Grok `rex`/`ara`) or one of the provider's voice names. In code: `resolve_voice("grok").factory()` is what `VoiceAgent`
+else the defaults above. Every key and setting read this way can also come from a file:
+`<NAME>_FILE` (e.g. `XAI_API_KEY_FILE=/run/secrets/xai`, Docker or Kubernetes secrets) is read and
+stripped. The plain variable wins when both are set; the environment wins over `~/.agentring/.env`;
+a `_FILE` that can't be read is an error. The MCP `call` tool's `voice` argument wins over all of them for one call: `male` or `female` (Gemini `Charon`/`Kore`, OpenAI `cedar`/`marin`, Grok `rex`/`ara`) or one of the provider's voice names. In code: `resolve_voice("grok").factory()` is what `VoiceAgent`
 takes. `AGENTRING_VOICE_LANGUAGE` (e.g. `es`) is added to the instructions of every provider
 ("Speak es from your first word, unless the user speaks another language."), so Gemini and
 `local` greet in it too. It is also the language Phonic speaks before it has heard anyone
