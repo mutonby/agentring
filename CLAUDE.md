@@ -3,15 +3,15 @@
 Open-source project (Apache-2.0) that lets any AI agent (Claude Code, OpenClaw,
 n8n, scripts) **call the user's phone over VoIP and message it**, and lets the
 user call the agent back. The phone must ring like a real call when locked. No
-PSTN, no numbers, no Twilio. F1 scope: one user, one agent, Android only,
-self-hosted, no accounts.
+PSTN, no numbers, no Twilio. It started as one user, one agent, Android only and
+self-hosted; the Status table has the current scope (iOS app, hosted cloud).
 
 ## Working agreement with the user (important)
 
 - The user writes in **Spanish**; answer in Spanish. **Code, comments, docs and
   README in English.**
-- Work **milestone by milestone (M1→M5)**. At the end of each milestone: stop,
-  explain how to test it, and **wait for the user's OK** before starting the next.
+- Do what was asked in one go instead of stopping at each milestone (M1→M5). When
+  it is finished, explain how to test it.
 - **Ask before deviating** from the design in `docs/architecture.md` /
   `docs/protocol.md`. Record accepted deviations there.
 - The protocol contract is `protocol/relay.openapi.yaml` (single source of
@@ -58,7 +58,7 @@ relay/          TypeScript, Fastify 5, node:sqlite (no native deps), jose; FCM H
 daemon/         Python ≥3.11 + uv; `agentring` CLI (typer), local SQLite mirror synced from the relay
 app-ios/        AgentringCore (Swift package) + SwiftUI app + notification extension; project.yml (XcodeGen), docs/ios.md
 app-android/    :core = pure Kotlin/JVM (protocol models, PushVerifier, RelayApi, RelaySocket)
-                :app  = Compose/Material 3 app, package dev.agentring.app, minSdk 26, targetSdk 35
+                :app  = Compose/Material 3 app, package dev.agentring.app, minSdk 26, targetSdk 36
 deploy/         docker-compose.yml (caddy + relay + LiveKit), docker-compose.local.yml (own computer, LAN/Tailscale, no TLS),
                 docker-compose.proxy.yml (behind an existing proxy), Caddyfile, .env.example, .env.local.example
 scripts/        ci-emulator-e2e.sh, device-test.sh
