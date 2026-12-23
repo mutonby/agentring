@@ -14,11 +14,17 @@
 # Same images, LiveKit secret handling (livekit-init.sh) and hardening as
 # docker-compose.yml; the Firebase files are read from ./secrets (docs/firebase.md).
 
+# Docker keeps container logs forever unless told otherwise.
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "50m", max-file: "3" }
+
 services:
   relay:
     build: ../relay
     image: ${AGENTRING_RELAY_IMAGE:-agentring-relay:local}
     restart: unless-stopped
+    logging: *logging
     depends_on:
       livekit-init:
         condition: service_completed_successfully
@@ -48,8 +54,9 @@ services:
     pids_limit: 256
 
   livekit:
-    image: livekit/livekit-server:v1.13.10@sha256:89ca9ce0791e18d6e03bf6e2c49ceb27e1c754eae8bd50c989386c1a5963791a
+    image: livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c
     restart: unless-stopped
+    logging: *logging
     depends_on:
       livekit-init:
         condition: service_completed_successfully

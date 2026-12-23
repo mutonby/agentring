@@ -133,7 +133,7 @@ Local real-phone test: `scripts/device-test.sh [apk]` or `--instrumented`.
   verified by the `deploy-smoke` CI job instead.
 - `ubuntu-latest` runners need disk freed for the emulator (already in the workflow).
 - Local M2 testing (see `build-local/`, git-excluded): relay on :8080, LiveKit in
-  Docker (`livekit/livekit-server:v1.13.10`, `node_ip` = the Mac's LAN IP, UDP
+  Docker (`livekit/livekit-server:v1.14.1`, `node_ip` = the Mac's LAN IP, UDP
   50000-50200) because the macOS firewall blocks the Homebrew `livekit-server`
   binary; WebRTC ignores loopback candidates, so `adb reverse` can't carry media.
   The phone reaches the relay and LiveKit signalling via `adb reverse tcp:8080`
