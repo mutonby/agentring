@@ -798,6 +798,7 @@ def test_a_clear_yes():
                  "Puedes.", "Yes, ask it first.", "OK, ask it what it will delete.", "I want that changed.", "OK, I don't.",
                  "Está bien así, gracias.", "OK, forget it.", "OK, hang on.", "OK, nevermind.", "Okay, one second.", "Okay, skip it.", "Do it later.",
                  "That's okay, thanks.", "OK, I'll do it myself.", "OK, let me think.", "Before I say yes, tell me what it costs.",
+                 "Ya vale.", "Vale, ya vale.", "Venga ya.", "Ya te lo confirmo.", "Vale, ya te lo confirmo.", "Ya lo confirmo.", "C'est bon, merci.",
                  "D'accord, laisse tomber.", "Ok, vergiss es.", "Ok, laat maar.", "Да, потом.", "好的，明天吧", "はい、ちょっと", "네, 나중에"):
         unclear.append((text, answer(text)))
     assert [t for t, a in yes if a != "yes"] == []

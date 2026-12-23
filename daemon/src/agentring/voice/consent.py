@@ -86,6 +86,9 @@ hindi, huwag, wag, teka, hapana, 아니, 아니요, 아니오, 아뇨, 안, 안�
 NO_ALONE = """
 para, pare, later, tomorrow, luego, después, mañana, depois, amanhã, plus tard, demain, dopo, domani, später, morgen, moment
 """
+# Said together they put it off or turn it down, though each word alone is a yes: "ya vale" is
+# "that's enough", "ya te lo confirmo" is "I'll let you know". Looked for across commas too.
+PUT_OFF = "ya vale, venga ya, ya te lo confirmo, ya lo confirmo, ya te confirmo, c est bon merci"
 # Written without spaces between words: looked for anywhere in the text.
 UNSPACED_YES = """
 好的, 好啊, 好吧, 是的, 可以, 做吧, 确认, 確認, 同意, 没问题, 沒問題, 没有问题, 沒有問題, はい, うん, ええ, お願い, いいよ, いいですよ, どうぞ, 了解, もちろん,
@@ -115,7 +118,7 @@ def _listed(*lists: str) -> list[str]:
 
 
 _NOT_A_NO = re.compile(rf"¿?\b({'|'.join(p.strip() for p in NOT_A_NO.split(','))})\b\s*\??", re.IGNORECASE)
-_YES, _NO = _listed(YES), _listed(NO)
+_YES, _NO, _PUT_OFF = _listed(YES), _listed(NO), _listed(PUT_OFF)
 _YES_ALONE, _FILLER, _NO_ALONE = _listed(YES_ALONE), _listed(FILLER), _listed(NO_ALONE)
 _U_YES, _U_ALONE, _U_FILLER, _U_NO = (
     [p.strip() for p in _listed(x)] for x in (UNSPACED_YES, UNSPACED_YES_ALONE, UNSPACED_FILLER, UNSPACED_NO))
@@ -135,6 +138,7 @@ def answer(said: str) -> Literal["yes", "no", "unclear"]:
     """What the user's words since a yes-or-no question amount to."""
     yes = no = more = False  # more: they said something else too
     said = _NOT_A_NO.sub(" ", _NOISE.sub(" ", unicodedata.normalize("NFC", said)))
+    no = any(p in _words(said) for p in _PUT_OFF)
     for sentence in re.split(f"(?<=[{re.escape(_ENDS)}])|(?=¿)", said):
         asks = sentence.rstrip().endswith(_QUESTION)  # "yes?" is not a yes
         more = more or asks
