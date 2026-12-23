@@ -222,6 +222,12 @@ class CallManager(private val context: Context) : TelecomBridge.Listener {
                 finish(info, R.string.call_failed, DisconnectCause.ERROR)
                 return@launch
             }
+            if (!isCurrent(info.callId) || _state.value !is CallUi.Connecting) {
+                // Hung up before the relay answered: never open the microphone, and leave
+                // again so the relay doesn't count us in.
+                withContext(Dispatchers.IO) { runCatching { Graph.api()?.endCall(info.callId) }.getOrNull() }?.let(::offerJoin)
+                return@launch
+            }
             connect(info, join)
         }
     }

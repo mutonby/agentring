@@ -29,6 +29,8 @@ public struct RelayAPI: Sendable {
         let c = URLSessionConfiguration.default
         c.timeoutIntervalForRequest = 20
         c.waitsForConnectivity = false
+        // Answers carry messages and the device credential: they stay out of the on-disk cache.
+        c.urlCache = nil
         return URLSession(configuration: c)
     }()
 
@@ -58,6 +60,12 @@ public struct RelayAPI: Sendable {
 
     public func updateApnsTokens(_ tokens: ApnsTokens) async throws {
         _ = try await send("POST", "/v1/device/apns", body: tokens)
+    }
+
+    /// Revokes this phone on the relay, so the agent can no longer ring or message it. 404 on
+    /// relays from before `DELETE /v1/device`: there the agent's side revokes it.
+    public func unpair() async throws {
+        _ = try await send("DELETE", "/v1/device")
     }
 
     public func status() async throws -> Status { try await call("GET", "/v1/status") }

@@ -255,6 +255,20 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
         #expect(StubProtocol.seen[1].httpMethod == "POST")
     }
 
+    @Test func unpairDeletesThisPhone() async throws {
+        let a = api()
+        StubProtocol.handler = { _ in (204, "") }
+        try await a.unpair()
+        let req = StubProtocol.seen[0]
+        #expect(req.httpMethod == "DELETE")
+        #expect(req.url?.path == "/t/tnt_1/v1/device")
+        #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer jwt_1")
+    }
+
+    @Test func theDefaultSessionKeepsNothingOnDisk() {
+        #expect(RelayAPI.defaultSession.configuration.urlCache == nil)
+    }
+
     @Test func reportUnavailableSendsTheReason() async throws {
         let a = api()
         StubProtocol.handler = { _ in (204, "") }

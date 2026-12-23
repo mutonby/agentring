@@ -53,6 +53,8 @@ final class AppModel {
             SharedConfig.defaults.removeObject(forKey: "onboarded")
             UserDefaults.standard.set(true, forKey: "installed")
         }
+        // Versions up to 0.3.5 let the system cache the relay's answers on disk.
+        URLCache.shared.removeAllCachedResponses()
         pairing = PairingKeychain.load()
         onboarded = SharedConfig.defaults.bool(forKey: "onboarded") && PairingKeychain.load() != nil
     }
@@ -201,8 +203,10 @@ final class AppModel {
         becameActive()
     }
 
-    /// Forgets the pairing on this phone (the relay keeps it until revoked there).
+    /// Forgets the pairing on this phone and tells the relay, so the agent stops ringing it.
+    /// Best effort: offline, or with an older relay, it stays there until revoked from it.
     func unpair() {
+        if let api { Task { try? await api.unpair() } }
         socket?.stop()
         socket = nil
         PairingKeychain.clear()
