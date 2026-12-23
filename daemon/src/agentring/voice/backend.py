@@ -7,7 +7,7 @@ A backend turns a model's wire protocol into a few plain events. The call sessio
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
 from .tools import Tool, ToolCall
@@ -31,6 +31,8 @@ class Transcript:
 
     role: Literal["user", "agent"]
     text: str
+    # When they started saying it (time.time()), if the provider transcribes late; None: just now.
+    at: float | None = field(default=None, compare=False)
 
 
 @dataclass

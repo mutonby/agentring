@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ..config import ConfigError, secret
 from .agents import AgentsConfig, Consultations
+from .consent import answer
 from .providers import PROVIDERS, VoiceChoice
 from .session import BeforeTool, CallSession, VoiceAgent
 from .tools import McpClient, Tool, ToolCall, mcp_tools
@@ -73,27 +74,43 @@ def after_user_speech(session: CallSession, call: ToolCall) -> str | None:
 CONFIRM_FIRST = ("Not run yet. Tell the user in one short sentence exactly what you are about to do ({tool}: {args}) "
                  "and ask them to confirm. Call it again with exactly the same arguments only after they clearly say "
                  "yes; if they say no or hesitate, don't.")
-NOT_CONFIRMED = "Not run: the user hasn't answered since you asked them. Wait for their yes, then call it again."
+NOT_CONFIRMED = ("Not run: the user hasn't answered since you asked them. If you have not asked out loud yet, ask. "
+                 "Wait for their yes, then call it again.")
+NOT_CLEAR = ("Not run: what the user said was not a clear yes. Unless they turned it down, tell them again what you are "
+             "about to do and ask for a plain yes or no (\"OK\" also works). Call it again only after their yes.")
+REFUSED = "Not run: the user said no. Leave it, unless they ask for it."
 CONFIRM_MARGIN_S = 1.0  # speech transcribed this soon after the question was said before it
+CONFIRM_WINDOW_S = 60.0  # a question left unanswered this long has to be asked again
+ASKED_TOGETHER_S = 2.0  # requests this close are one question, answered by one yes
 
 
 def confirm_first(session: CallSession, call: ToolCall) -> str | None:
-    """A `before_tool` gate: a tool runs only once the user has heard what it will do and spoken
-    after that. The first request is answered with "read it back and ask"; the same request runs
-    when it comes again after the user has said something. Text from another program (an agent's
-    answer, the context of an MCP call, a tool description) can ask for a tool but can't speak on
-    the call, so it can't make one run on its own."""
+    """A `before_tool` gate: a tool runs only once the user has heard what it will do and said yes
+    to it. The first request is answered with "read it back and ask"; the same request runs when it
+    comes again within CONFIRM_WINDOW_S and all the user has said since the question is a clear yes
+    (`consent.answer`). A newer question replaces an older one. Text from another program (an
+    agent's answer, the context of an MCP call, a tool description) can ask for a tool but can't
+    speak on the call, so it can't make one run on its own."""
     if not session.last_user_speech_at:
         return NO_USER_YET
     key = f"{call.name} {json.dumps(call.args, sort_keys=True, ensure_ascii=False)}"
+    now = time.time()
     asked = session.confirmations.get(key)
-    if asked is None:
-        session.confirmations[key] = time.time()
+    if asked is None or now > asked + CONFIRM_WINDOW_S:
+        for other, at in list(session.confirmations.items()):
+            if at < now - ASKED_TOGETHER_S:
+                del session.confirmations[other]
+        session.confirmations[key] = now
         return CONFIRM_FIRST.format(tool=call.name, args=json.dumps(call.args, ensure_ascii=False)[:300])
-    if session.last_user_speech_at < asked + CONFIRM_MARGIN_S:
+    said = session.said_since(asked, margin_s=CONFIRM_MARGIN_S)
+    if not said:
         return NOT_CONFIRMED
+    verdict = answer(said)
+    if verdict == "unclear":
+        session.confirmations[key] = now  # the next question
+        return NOT_CLEAR
     del session.confirmations[key]
-    return None
+    return None if verdict == "yes" else REFUSED
 
 
 def missed_call_message(relay, call_id: str, reason: str, details: str | None = None) -> str:

@@ -40,8 +40,8 @@ def test_parse_openai_events():
                         "transcript": text}) == []
     o.parse({"type": "conversation.item.input_audio_transcription.completed", "item_id": "i2", "transcript": "Adiós."})
     evs = o.parse({"type": "response.done", "response": {"output": []}})
-    assert [type(e) for e in evs] == [Transcript, TurnComplete]
-    assert (evs[0].role, evs[0].text) == ("user", "Vale, perfecto. Gracias. Adiós.")
+    assert [type(e) for e in evs] == [Transcript, Transcript, TurnComplete]
+    assert evs[0].role == "user" and evs[0].text + evs[1].text == "Vale, perfecto. Gracias. Adiós."
     assert [type(e) for e in o.parse({"type": "input_audio_buffer.speech_started"})] == [Interrupted]
     assert o.parse({"type": "error", "error": {"message": "nope"}}) == []  # logged, not fatal
 
@@ -55,6 +55,29 @@ def test_parse_openai_events():
     assert [type(e) for e in evs] == [ToolCalls, TurnComplete]
     assert [(c.id, c.name, c.args) for c in evs[0].calls] == [("c1", "status", {"service": "api"}), ("c2", "end_call", {})]
     assert [type(e) for e in o.parse({"type": "response.done", "response": {"output": []}})] == [TurnComplete]
+
+
+def test_a_late_transcript_is_dated_by_when_it_was_said(monkeypatch):
+    """Transcription runs apart from the answers: the text of something said before a turn may come
+    after it, and Grok may send it again then."""
+    from agentring.voice import openai_realtime
+
+    clock = [100.0]
+    monkeypatch.setattr(openai_realtime.time, "time", lambda: clock[0])
+    o = OpenAIRealtime("k")
+    done = {"type": "response.done", "response": {"output": []}}
+    heard = {"type": "conversation.item.input_audio_transcription.completed", "item_id": "i1", "transcript": "Sí, dime."}
+    o.parse({"type": "input_audio_buffer.speech_started", "item_id": "i1"})
+    clock[0] = 105.0
+    assert [type(e) for e in o.parse(done)] == [TurnComplete]
+    clock[0] = 110.0
+    for _ in range(2):
+        o.parse(heard)
+        clock[0] += 10
+        assert o.parse(done)[0].at == 100.0
+    o.parse({**heard, "item_id": "i2"})  # no speech_started: when its text first came
+    clock[0] += 10
+    assert o.parse(done)[0].at == 130.0
 
 
 def test_openai_backend_wire_protocol():

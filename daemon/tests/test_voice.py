@@ -621,38 +621,154 @@ def test_build_agent_asks_for_confirmation_by_default():
     assert relaxed.agent.before_tool is quick.after_user_speech
 
 
-def test_confirm_first_runs_a_tool_only_after_the_user_speaks_to_the_read_back(monkeypatch):
+def _confirming(monkeypatch):
+    """A call gated by `confirm_first` whose clock the test moves: `say(at, text)` is the user,
+    `ask(at)` the agent reading something back, `request(at, task)` the model asking for the tool."""
     from agentring.voice import quick
+    from agentring.voice import session as session_mod
 
     clock = [1000.0]
     monkeypatch.setattr(quick.time, "time", lambda: clock[0])
+    assert session_mod.time is quick.time
+    ran: list[str] = []
+    tool = Tool("consult_agent", "Ask an agent.", lambda agent, task: ran.append(task) or "done",
+                {"type": "object", "properties": {"agent": {"type": "string"}, "task": {"type": "string"}}})
+    s = CallSession(VoiceAgent(lambda: _NullBackend(), "x", [tool], before_tool=quick.confirm_first),
+                    CallInfo("call_1", "test"))
+
+    def say(at: float, text: str) -> None:
+        clock[0] = at
+        s.handle_event(Transcript("user", text))
+
+    def ask(at: float) -> None:
+        clock[0] = at
+        s.handle_event(AudioOut(b"\x01\x00" * 100))
+        s.handle_event(TurnComplete())
+
+    async def request(at: float, task: str = "deploy") -> str:
+        clock[0] = at
+        return await s.run_tool(ToolCall("1", "consult_agent", {"agent": "claude", "task": task}))
+
+    return s, ran, say, ask, request
+
+
+def test_confirm_first_runs_a_tool_only_after_a_yes_to_the_read_back(monkeypatch):
+    from agentring.voice import quick
 
     async def run():
-        ran: list[str] = []
-        tool = Tool("consult_agent", "Ask an agent.", lambda agent, task: ran.append(task) or "done",
-                    {"type": "object", "properties": {"agent": {"type": "string"}, "task": {"type": "string"}}})
-        s = CallSession(VoiceAgent(lambda: _NullBackend(), "x", [tool], before_tool=quick.confirm_first),
-                        CallInfo("call_1", "test"))
-        req = {"agent": "claude", "task": "deploy"}
-        out = [await s.run_tool(ToolCall("1", "consult_agent", req))]  # nobody has spoken yet
-        clock[0] = 1001.0
-        s.last_user_speech_at = clock[0]  # "hello?"
-        out.append(await s.run_tool(ToolCall("2", "consult_agent", req)))  # first ask: read it back
-        out.append(await s.run_tool(ToolCall("3", "consult_agent", req)))  # again, no new speech: refused
-        out.append(await s.run_tool(ToolCall("4", "consult_agent", {"agent": "claude", "task": "rm -rf"})))  # other request: asks
-        clock[0] = 1005.0
-        s.last_user_speech_at = clock[0]  # the user answers the read-back
-        out.append(await s.run_tool(ToolCall("5", "consult_agent", req)))
-        out.append(await s.run_tool(ToolCall("6", "consult_agent", req)))  # runs once per yes
+        s, ran, say, ask, request = _confirming(monkeypatch)
+        out = [await request(1000)]  # nobody has spoken yet
+        say(1001, "Yes, hello?")
+        out.append(await request(1001))  # first ask: read it back
+        out.append(await request(1002))  # again, no new speech: refused
+        ask(1003)
+        say(1006, "Yes, ")
+        say(1006.2, "go ahead.")
+        out.append(await request(1007))
+        out.append(await request(1008))  # runs once per yes
         return out, ran
 
     out, ran = asyncio.run(run())
     assert out[0] == quick.NO_USER_YET
     assert out[1].startswith("Not run yet.") and '"task": "deploy"' in out[1]
     assert out[2] == quick.NOT_CONFIRMED
-    assert out[3].startswith("Not run yet.") and "rm -rf" in out[3]
-    assert out[4] == "done" and ran == ["deploy"]
-    assert out[5].startswith("Not run yet.")
+    assert out[3] == "done" and ran == ["deploy"]
+    assert out[4].startswith("Not run yet.")
+
+
+def test_confirm_first_does_not_take_a_no_or_anything_else_for_a_yes(monkeypatch):
+    from agentring.voice import quick
+
+    async def run():
+        s, ran, say, ask, request = _confirming(monkeypatch)
+        say(1000, "Hola.")
+        await request(1001)
+        ask(1002)
+        say(1004, "No, no lo hagas.")
+        refused = await request(1005)
+        ask(1006)
+        say(1008, "Vale.")  # to "OK, I won't"
+        again = await request(1009)  # a new question, not that "vale"
+        ask(1010)
+        say(1012, "¿Qué tiempo hace?")
+        unclear = await request(1013)
+        no_answer = await request(1015)  # and the unclear answer is not looked at again
+        ask(1016)
+        say(1018, "Sí, hazlo.")
+        return refused, again, unclear, no_answer, await request(1019), ran
+
+    refused, again, unclear, no_answer, done, ran = asyncio.run(run())
+    assert refused == quick.REFUSED and again.startswith("Not run yet.")
+    assert unclear == quick.NOT_CLEAR and no_answer == quick.NOT_CONFIRMED
+    assert done == "done" and ran == ["deploy"]
+
+
+def test_confirm_first_only_counts_speech_after_the_question_and_for_a_while(monkeypatch):
+    from agentring.voice import quick
+
+    async def run():
+        s, ran, say, ask, request = _confirming(monkeypatch)
+        say(1000, "Hola.")
+        await request(1001)
+        say(1003, "Sí, dime.")  # before the agent has said anything about it
+        early = await request(1004)
+        ask(1005)
+        s.handle_event(Transcript("user", "Sí.", at=1000.5))  # said before, transcribed late
+        late = await request(1006)
+        say(1070, "Sí.")  # to something else by now
+        expired = await request(1071)
+        ask(1072)
+        await request(1075, "other")  # a newer question replaces it
+        ask(1076)
+        say(1078, "Sí.")
+        out = [await request(1079, "other"), await request(1079.5)]
+        return early, late, expired, out, ran
+
+    early, late, expired, out, ran = asyncio.run(run())
+    assert early == late == quick.NOT_CONFIRMED
+    assert expired.startswith("Not run yet.")
+    assert out[0] == "done" and out[1].startswith("Not run yet.") and ran == ["other"]
+
+
+def test_confirm_first_one_yes_answers_requests_asked_together(monkeypatch):
+    async def run():
+        s, ran, say, ask, request = _confirming(monkeypatch)
+        say(1000, "Hola.")
+        await request(1001, "a")
+        await request(1001, "b")
+        ask(1002)
+        say(1004, "Sí, las dos.")
+        return [await request(1005, "a"), await request(1005, "b")], ran
+
+    out, ran = asyncio.run(run())
+    assert out == ["done", "done"] and ran == ["a", "b"]
+
+
+def test_a_clear_yes():
+    from agentring.voice.consent import answer
+
+    yes: list[tuple[str, str]] = []
+    no: list[tuple[str, str]] = []
+    unclear: list[tuple[str, str]] = []
+    for text in ("Yes.", "yeah go ahead", "Sure!", "OK", "Okay, do it.", "Yes, no problem.", "No problem.", "Yes please, why not?",
+                 "Sí.", "Si.", "si, si", "sí hazlo", "Vale, adelante.", "Pues sí.", "Eh... vale.", "Dale", "Claro.", "Claro que sí", "De acuerdo",
+                 "Sí, no hay problema.", "Venga, sí.", "Sí.\n¿Cuándo estará?",
+                 "Sim, pode fazer.", "Isso.", "Oui, vas-y.", "D’accord", "Bien sûr", "Sì, va bene.", "Certo.", "Ja.", "Ja, bitte.", "Ja mach das",
+                 "Kein Problem", "Ja, doe maar.", "Ja tack, gör det", "Kyllä.", "Tak, zrób to.", "Ano.", "Da.", "Igen.", "Evet, tamam.",
+                 "Ναι", "Да.", "Да, давай.", "Так, звісно", "نعم", "لا مشكلة", "כן, בסדר", "بله", "हाँ, ठीक है", "হ্যাঁ", "Ya, silakan", "Vâng.",
+                 "Có.", "ได้ครับ", "ใช่", "好的。", "好", "没问题", "はい、お願いします。", "네.", "네, 해주세요."):
+        yes.append((text, answer(text)))
+    for text in ("No.", "no no no", "Nope", "Don't.", "Don’t do that", "No, gracias.", "No lo hagas.", "Mejor no.", "Espera.", "Não.", "Non.",
+                 "Nein, nicht machen.", "Nee.", "Nej.", "Ei.", "Nie.", "Ne.", "Hayır.", "Όχι", "Нет.", "Не надо", "لا", "לא", "नहीं", "Tidak.",
+                 "Không.", "Đừng.", "ไม่", "不好", "不可以", "だめです", "いいえ", "아니요."):
+        no.append((text, answer(text)))
+    for text in ("", "   ", "Hello?", "¿Sí?", "¿Sí? Dime.", "Yes?", "¿Qué has dicho?", "Sí, bueno, no.", "Yes... wait, don't do it.", "Sí, pero espera.",
+                 "¿Y si lo borramos mañana?", "Si lo haces mañana mejor", "el nombre correcto es Juan", "Hola, soy Ana.",
+                 "o texto da mensagem", "este ano", "okay?", "What would it do?", "はい?"):
+        unclear.append((text, answer(text)))
+    assert [t for t, a in yes if a != "yes"] == []
+    assert [t for t, a in no if a == "yes"] == []
+    assert [t for t, a in unclear if a != "unclear"] == []
 
 
 def test_build_agent_passes_before_tool(monkeypatch):

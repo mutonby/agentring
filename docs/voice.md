@@ -103,13 +103,17 @@ limit), which also covers providers without a session limit (Grok, Phonic, `loca
   `serve --ai`) gates its tools with `confirm_first` (`agentring.voice`): nothing runs
   until someone on the call has spoken; the first request for a tool is answered with
   "say what you are about to do and ask"; the same request (same tool, same arguments)
-  runs only when it comes again after the user has said something since. Text from
-  another program can ask for a tool but can't speak on the call, and the user hears
-  what will run before it does. Hanging up is never held back. `confirm: false` in
-  agents.yaml relaxes it to `after_user_speech` (tools run once anyone has spoken);
-  `build_agent(..., before_tool=…)` and `AgentringTools(..., before_tool=…)` replace it.
-  It checks that the user spoke, not what they said: the model is told to go ahead only
-  on a clear yes.
+  runs only when it comes again within a minute and what the user has said since the
+  question is a clear yes. Text from another program can ask for a tool but can't speak on
+  the call, and the user hears what will run before it does. Hanging up is never held back.
+  `confirm: false` in agents.yaml relaxes it to `after_user_speech` (tools run once anyone
+  has spoken); `build_agent(..., before_tool=…)` and `AgentringTools(..., before_tool=…)`
+  replace it.
+  A clear yes is decided by word lists in some 40 languages (`agentring.voice.consent`), not
+  by the model: a no drops the request, and anything else ("yes, but…", a question, noise) is
+  asked again. "OK" works in every language. Only speech after the question counts, by when it
+  was said when the provider transcribes late (`Transcript.at`), and one yes answers only the
+  last question (requests made together are one question).
 - An agent's answer is a note with `trusted=False`.
   `RealtimeBackend.send_text(text, *, respond, trusted=True)` gets that flag, and every
   built-in backend sends such a note fenced as data, with a random tag and a line telling
@@ -299,7 +303,7 @@ runs whole calls (the AI calls a simulated phone, and the phone calls
 docker run -d --name lk -p 7880:7880 -p 7881:7881 -p 50000-50100:50000-50100/udp \
   -e "LIVEKIT_KEYS=devkey: $(openssl rand -hex 24 | tee /tmp/lk)" \
   -e 'LIVEKIT_CONFIG=rtc: {port_range_start: 50000, port_range_end: 50100, tcp_port: 7881}' \
-  livekit/livekit-server:v1.13.10 --node-ip "$(ipconfig getifaddr en0)" --bind 0.0.0.0
+  livekit/livekit-server:v1.14.1 --node-ip "$(ipconfig getifaddr en0)" --bind 0.0.0.0
 AGENTRING_TEST_LIVEKIT_URL=ws://127.0.0.1:7880 AGENTRING_TEST_LIVEKIT_SECRET=$(cat /tmp/lk) \
 GEMINI_API_KEY=... uv run --extra voice pytest tests/test_voice_live.py -s
 # another provider: AGENTRING_TEST_PROVIDER=grok XAI_API_KEY=... (same for openai, phonic)

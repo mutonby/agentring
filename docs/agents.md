@@ -177,8 +177,8 @@ mcp:                         # MCP servers over Streamable HTTP; their tools go 
 - **`description` matters**: the voice AI picks the agent by it.
 - **Each agent or tool runs only after you say yes.** The voice AI first tells you what
   it is about to run ("I'll ask Claude to deploy to staging, OK?") and runs it when you
-  answer. That way text the agent read somewhere, or another agent's answer, can't run
-  anything on its own. `confirm: false` skips the question (tools then run once anyone
+  answer with a clear yes within a minute; after a no or anything else it doesn't. That
+  way text the agent read somewhere, or another agent's answer, can't run anything on its own. `confirm: false` skips the question (tools then run once anyone
   on the call has spoken); do it only if every agent here is read-only.
 - Over the phone, expose only what the caller should be able to do: use
   allowlists, and agents whose permissions you'd accept from someone holding your

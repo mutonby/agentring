@@ -213,6 +213,7 @@ class CallSession:
         self.partial = {"user": "", "agent": ""}  # the turn still being transcribed
         self.tool_log: list[dict[str, Any]] = []
         self.last_user_speech_at = 0.0  # when someone on the call last said something (transcribed)
+        self._user_speech: list[tuple[float, float, str]] = []  # (when, the agent's last audio before it arrived, text)
         self.confirmations: dict[str, float] = {}  # tool request → when the user was asked to confirm it (quick.confirm_first)
         self.last_agent_audio_at = 0.0
         self.answered_at: float | None = None
@@ -251,6 +252,12 @@ class CallSession:
     def hang_up(self) -> None:
         """End the call after the model finishes what it is saying."""
         self._hangup_at = self._hangup_at or time.time()
+
+    def said_since(self, asked: float, *, margin_s: float = 0) -> str:
+        """What people on the call have said since `asked` plus `margin_s`, once the agent had spoken
+        after `asked` (so, to what it said then); "" if nothing. A line per turn."""
+        return "".join(text for at, agent_at, text in self._user_speech
+                       if at >= asked + margin_s and agent_at > asked).strip()
 
     def finish(self, reason: str) -> None:
         if not self.done.is_set():
@@ -372,7 +379,9 @@ class CallSession:
         elif isinstance(ev, Transcript):
             self.partial[ev.role] += ev.text
             if ev.role == "user" and ev.text.strip():
-                self.last_user_speech_at = time.time()
+                at = ev.at or time.time()
+                self.last_user_speech_at = max(self.last_user_speech_at, at)
+                self._user_speech.append((at, self.last_agent_audio_at, ev.text))
         elif isinstance(ev, TurnComplete):
             for role in ("user", "agent"):
                 text = self.partial[role].strip()
@@ -380,6 +389,7 @@ class CallSession:
                     self.transcript.append((role, text))
                     log.debug("%s: %s", role, text[:200])  # what was said stays out of production logs
                 self.partial[role] = ""
+            self._user_speech.append((time.time(), self.last_agent_audio_at, "\n"))
         elif isinstance(ev, SessionEnding):
             log.warning("the model will close the session soon: %s", ev.detail)
 

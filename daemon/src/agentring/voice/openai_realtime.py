@@ -12,6 +12,7 @@ import asyncio
 import base64
 import json
 import logging
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import quote
@@ -59,6 +60,7 @@ class OpenAIRealtime:
         self._ws: Any = None
         self._calls: dict[str, ToolCall] = {}  # this response's function calls, by call_id
         self._heard: dict[str, str] = {}  # what the user said since the last turn, by item_id
+        self._said_at: dict[str, float] = {}  # when they started saying it, by item_id
 
     def session_config(self, instructions: str, tools: list[Tool]) -> dict[str, Any]:
         audio_in: dict[str, Any] = {"format": {"type": "audio/pcm", "rate": self.input_rate},
@@ -125,10 +127,14 @@ class OpenAIRealtime:
             return [Transcript("agent", m["delta"])] if m.get("delta") else []
         if t == "conversation.item.input_audio_transcription.completed":
             # Grok repeats it with the whole text so far: keep the latest per item, hand it over at the turn's end.
+            # It may come after the answer to it, even after later turns: `at` says when it was said.
             if m.get("transcript"):
-                self._heard[m.get("item_id") or ""] = m["transcript"]
+                item = m.get("item_id") or ""
+                self._heard[item] = m["transcript"]
+                self._said_at.setdefault(item, time.time())
             return []
         if t == "input_audio_buffer.speech_started":
+            self._said_at[m.get("item_id") or ""] = time.time()
             return [Interrupted()]  # the server cancels its answer itself; drop what is queued to play
         if t == "response.function_call_arguments.done":
             self._add_call(m)
@@ -137,7 +143,8 @@ class OpenAIRealtime:
             for item in (m.get("response") or {}).get("output") or []:
                 if item.get("type") == "function_call":
                     self._add_call(item)
-            out: list[Event] = [Transcript("user", " ".join(self._heard.values()))] if self._heard else []
+            out: list[Event] = [Transcript("user", (" " if i else "") + text, at=self._said_at.get(item))
+                                for i, (item, text) in enumerate(self._heard.items())]
             if self._calls:
                 out.append(ToolCalls(list(self._calls.values())))
             self._heard, self._calls = {}, {}
