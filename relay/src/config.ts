@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import type { IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { APNS_HOSTS, type ApnsConfig } from "./push/apns.js";
 
@@ -43,7 +44,8 @@ export interface Config {
 }
 
 export const DEFAULT_HUB_RATE_PER_S = 20;
-export const DEFAULT_HUB_RATE_BURST = 100;
+/** Opening the iPhone app sends one "read" per unread message, up to 200 at once. */
+export const DEFAULT_HUB_RATE_BURST = 300;
 
 export interface VoiceOption {
   id: string;
@@ -99,6 +101,13 @@ export function parseGoogleServices(json: unknown, pkg = ANDROID_PACKAGE): FcmCl
 export function trustedHops(cfg: Pick<Config, "trustedProxies">): (address: string, hop: number) => boolean {
   const hops = cfg.trustedProxies ?? 1;
   return (_address, hop) => hop < hops;
+}
+
+/** The client's address, as `trustedHops` makes Fastify's `req.ip`, for code that runs before Fastify. */
+export function clientAddress(req: IncomingMessage, cfg: Pick<Config, "trustedProxies">): string {
+  const forwarded = String(req.headers["x-forwarded-for"] ?? "").split(",").map((a) => a.trim()).filter(Boolean).reverse();
+  const hops = [req.socket.remoteAddress ?? "", ...forwarded];
+  return hops[Math.min(cfg.trustedProxies ?? 1, forwarded.length)]!.slice(0, 64);
 }
 
 function trustedProxies(value: string): number {

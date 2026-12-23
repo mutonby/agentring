@@ -20,7 +20,7 @@ import Fastify, { type FastifyBaseLogger, type FastifyInstance, type FastifyRepl
 import { buildApp, type BuiltApp, logSerializers } from "../app.js";
 import type { Db } from "../db/database.js";
 import { sha256 } from "../auth.js";
-import { type Config, DEFAULT_HUB_RATE_BURST, DEFAULT_HUB_RATE_PER_S, trustedHops } from "../config.js";
+import { clientAddress, type Config, DEFAULT_HUB_RATE_BURST, DEFAULT_HUB_RATE_PER_S, trustedHops } from "../config.js";
 import { ApiError, notFound, unauthorized } from "../errors.js";
 import { newId, randomToken } from "../ids.js";
 import { LiveKitServer, type LiveKitService } from "../livekit.js";
@@ -122,12 +122,14 @@ export class Hub {
   private readonly agentTokens = new Map<string, { tenantId: string; expiresAt: number }>();
   /** The same tokens' hashes by tenant, oldest first, at most MAX_AGENT_TOKENS_PER_TENANT each. */
   private readonly agentTokensByTenant = new Map<string, Set<string>>();
-  /**
-   * Requests (and WebSocket upgrades) per tenant: one tenant must not starve the process.
-   * Those without a credential that works for the tenant spend a bucket of their own, so
-   * knowing a tenant's id is not enough to use up what its agent and phones have.
-   */
+  /** Requests (and WebSocket upgrades) per tenant: one tenant must not starve the process. */
   readonly rate: TokenBuckets;
+  /**
+   * Those without a credential that works for the tenant (`POST /v1/pair` has none), per tenant
+   * and client address: knowing a tenant's id is not enough to use up what its agent and phones
+   * have, or to keep a new phone from pairing.
+   */
+  private readonly anonymousRate: TokenBuckets;
   private readonly provider?: PushProvider;
   private readonly apns?: ApnsSender;
   private readonly livekit?: LiveKitService;
@@ -142,7 +144,9 @@ export class Hub {
     this.provider = opts.pushProvider ?? (cfg.fcm ? new FcmProvider(cfg.fcm.serviceAccountFile, cfg.fcm.apiBase) : undefined);
     this.apns = opts.apnsSender ?? (cfg.apns ? new ApnsProvider(cfg.apns) : undefined);
     this.livekit = opts.livekit ?? (cfg.livekit ? new LiveKitServer(cfg.livekit) : undefined);
-    this.rate = new TokenBuckets(cfg.hubRatePerS ?? DEFAULT_HUB_RATE_PER_S, cfg.hubRateBurst ?? DEFAULT_HUB_RATE_BURST);
+    const [perS, burst] = [cfg.hubRatePerS ?? DEFAULT_HUB_RATE_PER_S, cfg.hubRateBurst ?? DEFAULT_HUB_RATE_BURST];
+    this.rate = new TokenBuckets(perS, burst);
+    this.anonymousRate = new TokenBuckets(perS, burst, 10_000);
   }
 
   baseUrl(tenantId: string): string {
@@ -211,6 +215,7 @@ export class Hub {
     const idleMs = this.opts.idleUnloadMs ?? IDLE_UNLOAD_MS;
     this.pruneAgentTokens(now);
     this.rate.prune(now);
+    this.anonymousRate.prune(now);
     for (const [id, p] of [...this.loaded]) {
       const t = await p.catch(() => undefined);
       if (!t) continue;
@@ -432,9 +437,10 @@ export class Hub {
     if (record.disabled) return { status: 403, code: "tenant_disabled", message: "This account is disabled" };
     const t = await this.tenant(m[1]!);
     if (!t) return { status: 404, code: "not_found", message: "Tenant not found" };
-    // Only existing tenants get buckets (two at most), so the map stays small.
-    const own = await this.hasCredential(t, req.headers.authorization);
-    const wait = this.rate.take(own ? record.tenant_id : `${record.tenant_id}:anonymous`);
+    // Only existing tenants get buckets.
+    const wait = (await this.hasCredential(t, req.headers.authorization))
+      ? this.rate.take(record.tenant_id)
+      : this.anonymousRate.take(`${record.tenant_id} ${clientAddress(req, this.cfg)}`);
     if (wait > 0) {
       return { status: 429, code: "rate_limited", message: "Too many requests; slow down", headers: { "retry-after": String(wait) } };
     }

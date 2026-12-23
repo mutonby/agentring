@@ -180,8 +180,8 @@ whoever knows its URL) from starving the rest:
 
 - a request rate per tenant on every request and WebSocket upgrade
   (`AGENTRING_HUB_RATE_PER_S`, default 20/s, burst `AGENTRING_HUB_RATE_BURST`,
-  default 100; then `429 rate_limited` with `Retry-After`), checked before the
-  tenant is loaded; unauthenticated requests count against the tenant they name;
+  default 300; then `429 rate_limited` with `Retry-After`); requests without a
+  credential of the tenant count against their client address instead;
 - plan limits (devices, messages per day, call minutes, unanswered calls per
   hour and per day); a tenant created without limits gets small finite defaults, never
   unlimited;

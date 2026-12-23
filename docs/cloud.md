@@ -48,13 +48,15 @@ file, relay id, JWT secret, API key, event log, calls) mounted under a path:
 - **Disabled tenant:** every tenant request gets `403 tenant_disabled`.
 - **No tenant-less API:** `/v1/*` (other than the LiveKit webhook) answers 404 in hub mode.
 - **Request rate per tenant:** every request and WebSocket upgrade under `/t/{tenant_id}`
-  takes a token from that tenant's bucket (`AGENTRING_HUB_RATE_BURST`, default 100,
+  takes a token from that tenant's bucket (`AGENTRING_HUB_RATE_BURST`, default 300,
   refilled at `AGENTRING_HUB_RATE_PER_S`, default 20 per second; `0` = no limit). An empty
   bucket gets `429 rate_limited` with `Retry-After` (seconds) before the request reaches
   the tenant's routes. Requests without a credential that works for the tenant (e.g.
-  `POST /v1/pair`, or a revoked phone retrying) take from a second bucket of the same size,
-  so they can't use up what the tenant's agent and phones have; only existing tenants get
-  buckets.
+  `POST /v1/pair`, or a revoked phone retrying) take from a bucket of the same size for
+  that tenant and client address, so they can't use up what the tenant's agent and phones
+  have; only existing tenants get buckets. A proxy in front with limits per address should
+  leave room for about 200 requests at once: opening the app marks every unread message as
+  read.
 - **Retention (optional):** `AGENTRING_RETENTION_DAYS=N` deletes messages, events and
   finished calls older than N days, when a tenant loads and then hourly while it is
   loaded (also on a self-hosted relay). Calls answered in the current UTC month are kept
@@ -64,7 +66,7 @@ file, relay id, JWT secret, API key, event log, calls) mounted under a path:
 | Variable | Default | Meaning |
 |---|---|---|
 | `AGENTRING_HUB_RATE_PER_S` | `20` | Requests per second a tenant may make on average (`0` = no limit) |
-| `AGENTRING_HUB_RATE_BURST` | `100` | Requests a tenant may make at once |
+| `AGENTRING_HUB_RATE_BURST` | `300` | Requests a tenant may make at once |
 | `AGENTRING_RETENTION_DAYS` | unset (off) | Delete messages, events and finished calls older than this |
 | `AGENTRING_HUB_MCP_TOKEN_FILE` / `AGENTRING_HUB_MCP_TOKEN` | unset | Scoped admin token for `mcp-http` (see [Admin API](#admin-api)) |
 

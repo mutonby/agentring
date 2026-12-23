@@ -159,6 +159,16 @@ describe("hub rate limits", () => {
     expect(hub.rate.size).toBe(2);
   });
 
+  it("a phone may mark a full page of messages (200) as read at once", async () => {
+    await startHub();
+    const a = await createTenant();
+    const statuses = await Promise.all(
+      Array.from({ length: 200 }, async () => (await fetch(`${url}/t/${a.tid}/v1/messages/msg_x/read`, { method: "POST", headers: a.auth })).status),
+    );
+    expect(new Set(statuses)).toEqual(new Set([404]));
+    expect((await fetch(`${url}/t/${a.tid}/v1/status`, { headers: a.auth })).status).toBe(200);
+  });
+
   it("requests without a working credential don't spend what the tenant's agent and phones have", async () => {
     await startHub({ hubRatePerS: 0.01, hubRateBurst: 3 });
     const a = await createTenant();
@@ -168,14 +178,14 @@ describe("hub rate limits", () => {
       const t = await app!.inject({ method: "POST", url: `/admin/v1/tenants/${a.tid}/pairing-tokens`, headers: ADMIN });
       return (t.json() as { pairing_token: string }).pairing_token;
     };
-    const pair = async (pairing_token: string) =>
+    const pair = async (pairing_token: string, headers: Record<string, string> = {}) =>
       fetch(`${url}/t/${a.tid}/v1/pair`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", ...headers },
         body: JSON.stringify({ pairing_token, device_name: "Pixel", platform: "android" }),
       });
     const pick = async (r: Response) => ({ authorization: `Bearer ${((await r.json()) as { device_jwt: string }).device_jwt}` });
-    // Pairing carries no credential: it takes from the second bucket.
+    // Pairing carries no credential: it takes from its client address's bucket.
     const gone = await pick(await pair(await code()));
     const phone = await pick(await pair(await code()));
     expect((await fetch(`${url}/t/${a.tid}/v1/device`, { method: "DELETE", headers: gone })).status).toBe(204);
@@ -183,7 +193,12 @@ describe("hub rate limits", () => {
     // A revoked phone, no credential, a made-up one and another tenant's key share what is left.
     expect(await status(gone)).toBe(401);
     for (const h of [gone, {}, { authorization: "Bearer nope" }, b.auth]) expect(await status(h as Record<string, string>)).toBe(429);
-    // The account still has its own.
+    // A new phone pairs from another address (what the proxy added, not what the client sent)...
+    const token = await code();
+    expect((await pair(token, { "x-forwarded-for": "198.51.100.7" })).status).toBe(201);
+    for (let i = 0; i < 2; i++) expect(await status({ "x-forwarded-for": `203.0.113.${i}, 198.51.100.7` })).toBe(401);
+    expect(await status({ "x-forwarded-for": "203.0.113.9, 198.51.100.7" })).toBe(429);
+    // ...and the account still has its own.
     expect(await status(a.auth)).toBe(200);
     expect(await status(phone)).toBe(200);
     expect(await status(phone)).toBe(429);

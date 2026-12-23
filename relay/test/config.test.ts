@@ -76,12 +76,12 @@ describe("AGENTRING_VOICE_SAMPLE_URL", () => {
 });
 
 describe("hub rate and retention config", () => {
-  it("defaults to 20/s with a burst of 100 and no retention, and rejects bad values", () => {
+  it("defaults to 20/s with a burst of 300 and no retention, and rejects bad values", () => {
     baseEnv();
     delete process.env.AGENTRING_HUB_RATE_PER_S;
     delete process.env.AGENTRING_HUB_RATE_BURST;
     delete process.env.AGENTRING_RETENTION_DAYS;
-    expect(loadConfig()).toMatchObject({ hubRatePerS: 20, hubRateBurst: 100, retentionDays: undefined });
+    expect(loadConfig()).toMatchObject({ hubRatePerS: 20, hubRateBurst: 300, retentionDays: undefined });
     process.env.AGENTRING_HUB_RATE_PER_S = "0";
     process.env.AGENTRING_RETENTION_DAYS = "90";
     expect(loadConfig()).toMatchObject({ hubRatePerS: 0, retentionDays: 90 });
