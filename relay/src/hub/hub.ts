@@ -122,7 +122,11 @@ export class Hub {
   private readonly agentTokens = new Map<string, { tenantId: string; expiresAt: number }>();
   /** The same tokens' hashes by tenant, oldest first, at most MAX_AGENT_TOKENS_PER_TENANT each. */
   private readonly agentTokensByTenant = new Map<string, Set<string>>();
-  /** Requests (and WebSocket upgrades) per tenant: one tenant must not starve the process. */
+  /**
+   * Requests (and WebSocket upgrades) per tenant: one tenant must not starve the process.
+   * Those without a credential that works for the tenant spend a bucket of their own, so
+   * knowing a tenant's id is not enough to use up what its agent and phones have.
+   */
   readonly rate: TokenBuckets;
   private readonly provider?: PushProvider;
   private readonly apns?: ApnsSender;
@@ -408,27 +412,39 @@ export class Hub {
     this.log.info({ tenant: tenantId }, "tenant deleted");
   }
 
+  /** Whether the header carries a credential of this tenant (each route still checks which kinds it takes). */
+  private async hasCredential(t: Tenant, authorization: string | undefined): Promise<boolean> {
+    if (!authorization) return false;
+    try {
+      await t.built.ctx.auth.authenticate(authorization);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Resolves `/t/{tid}/...` to a loaded, enabled tenant, or answers the error itself. */
-  private async route(url: string | undefined): Promise<{ t: Tenant; rest: string } | RouteError | null> {
-    const m = url?.match(TENANT_PATH);
+  private async route(req: IncomingMessage): Promise<{ t: Tenant; rest: string } | RouteError | null> {
+    const m = req.url?.match(TENANT_PATH);
     if (!m) return null;
     const record = this.registry.get(m[1]!);
     if (!record) return { status: 404, code: "not_found", message: "Tenant not found" };
     if (record.disabled) return { status: 403, code: "tenant_disabled", message: "This account is disabled" };
-    // Before loading the tenant; only existing tenants get a bucket, so the map stays small.
-    const wait = this.rate.take(record.tenant_id);
+    const t = await this.tenant(m[1]!);
+    if (!t) return { status: 404, code: "not_found", message: "Tenant not found" };
+    // Only existing tenants get buckets (two at most), so the map stays small.
+    const own = await this.hasCredential(t, req.headers.authorization);
+    const wait = this.rate.take(own ? record.tenant_id : `${record.tenant_id}:anonymous`);
     if (wait > 0) {
       return { status: 429, code: "rate_limited", message: "Too many requests; slow down", headers: { "retry-after": String(wait) } };
     }
-    const t = await this.tenant(m[1]!);
-    if (!t) return { status: 404, code: "not_found", message: "Tenant not found" };
     return { t, rest: (m[2] || "/") + (m[3] ?? "") };
   }
 
   async handleRequest(req: IncomingMessage, res: ServerResponse, fallback: (req: IncomingMessage, res: ServerResponse) => void) {
     let r;
     try {
-      r = await this.route(req.url);
+      r = await this.route(req);
     } catch (err) {
       this.log.error({ err }, "tenant routing failed");
       return sendJson(res, 500, errorBody("internal", "Internal error"));
@@ -442,7 +458,7 @@ export class Hub {
   async handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     let r;
     try {
-      r = await this.route(req.url);
+      r = await this.route(req);
     } catch (err) {
       this.log.error({ err }, "tenant routing failed");
       return rejectUpgrade(socket, 500, "internal", "Internal error");

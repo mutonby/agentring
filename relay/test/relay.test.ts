@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { ulid } from "../src/ids.js";
 import { buildPayload, signEvent } from "../src/push/dispatcher.js";
@@ -111,6 +111,31 @@ describe("pairing", () => {
     expect(
       (await b.app.inject({ url: "/v1/devices?include_revoked=true", headers: AGENT })).json().devices[0].revoked_at,
     ).toBeGreaterThan(0);
+  });
+
+  it("a phone can unpair itself, and only itself", async () => {
+    const b = await app();
+    const d = await pairDevice(b);
+    const other = await pairDevice(b, "Tablet", "fcm-tok-2");
+    expect((await b.app.inject({ method: "DELETE", url: "/v1/device" })).statusCode).toBe(401);
+    expect((await b.app.inject({ method: "DELETE", url: "/v1/device", headers: AGENT })).statusCode).toBe(403);
+    expect((await b.app.inject({ method: "DELETE", url: `/v1/devices/${other.device_id}`, headers: d.headers })).statusCode).toBe(403);
+    expect((await b.app.inject({ method: "DELETE", url: "/v1/device", headers: d.headers })).statusCode).toBe(204);
+    expect((await b.app.inject({ url: "/v1/status", headers: d.headers })).statusCode).toBe(401);
+    expect((await b.app.inject({ method: "DELETE", url: "/v1/device", headers: d.headers })).statusCode).toBe(401);
+    // Its push token is gone too, so nothing reaches it; the other phone is untouched.
+    b.push.sent = [];
+    await b.app.inject({ method: "POST", url: "/v1/messages", headers: AGENT, payload: { text: "hola" } });
+    await vi.waitFor(() => expect(b.push.sent.map((p) => p.target.token)).toEqual(["fcm-tok-2"]));
+    expect((await b.app.inject({ url: "/v1/status", headers: other.headers })).statusCode).toBe(200);
+  });
+
+  it("answers are not for HTTP caches: they carry messages and credentials", async () => {
+    const b = await app();
+    const d = await pairDevice(b);
+    for (const url of ["/v1/messages", "/v1/status", "/v1/nope"]) {
+      expect((await b.app.inject({ url, headers: d.headers })).headers["cache-control"], url).toBe("no-store");
+    }
   });
 });
 

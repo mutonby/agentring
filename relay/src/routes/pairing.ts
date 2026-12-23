@@ -238,6 +238,15 @@ export function pairingRoutes(app: FastifyInstance, ctx: Ctx): void {
     },
   );
 
+  /** "Unpair" in the app: the phone revokes itself, so nothing rings or pushes to it any more. */
+  app.delete("/v1/device", { preHandler: requireAuth(ctx, "device") }, async (req, reply) => {
+    const p = principal(req);
+    if (p.kind !== "device") throw new Error("unreachable");
+    revokeDevice(ctx, p.deviceId);
+    req.log.info({ device: p.deviceId }, "device unpaired itself");
+    return reply.code(204).send();
+  });
+
   app.get<{ Querystring: { include_revoked?: boolean } }>(
     "/v1/devices",
     {

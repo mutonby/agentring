@@ -51,8 +51,10 @@ file, relay id, JWT secret, API key, event log, calls) mounted under a path:
   takes a token from that tenant's bucket (`AGENTRING_HUB_RATE_BURST`, default 100,
   refilled at `AGENTRING_HUB_RATE_PER_S`, default 20 per second; `0` = no limit). An empty
   bucket gets `429 rate_limited` with `Retry-After` (seconds) before the request reaches
-  the tenant. Unauthenticated requests (e.g. `POST /v1/pair`) count against the tenant
-  they name too; only existing tenants get a bucket.
+  the tenant's routes. Requests without a credential that works for the tenant (e.g.
+  `POST /v1/pair`, or a revoked phone retrying) take from a second bucket of the same size,
+  so they can't use up what the tenant's agent and phones have; only existing tenants get
+  buckets.
 - **Retention (optional):** `AGENTRING_RETENTION_DAYS=N` deletes messages, events and
   finished calls older than N days, when a tenant loads and then hourly while it is
   loaded (also on a self-hosted relay). Calls answered in the current UTC month are kept

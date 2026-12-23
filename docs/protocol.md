@@ -23,7 +23,8 @@ URL unless `AGENTRING_INSECURE_DEV=1`.
 Every device request re-checks the device row, so `DELETE /v1/devices/{id}`
 revokes immediately (REST returns 401, open WebSockets are closed with code
 4401). A phone on the open call also ends that call: its room closes, which is
-what takes back a join token LiveKit keeps refreshing.
+what takes back a join token LiveKit keeps refreshing. A phone can do the same to
+itself with `DELETE /v1/device` ("unpair" in the app; older relays answer 404).
 
 Rotating the agent credential (hub mode: `POST /admin/v1/tenants/{tid}/api-key`)
 closes every WebSocket opened with the old key or with an agent token, with code

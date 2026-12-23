@@ -195,6 +195,21 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "429": { $ref: "#/components/responses/RateLimited" }
 
+  /v1/device:
+    delete:
+      tags: [devices]
+      operationId: unpairDevice
+      summary: Unpair the calling phone. Its JWT stops working immediately.
+      description: |
+        What "unpair" in the app does: the same as revoking the phone, by the phone
+        itself and only for itself, also on a hosted relay. Older relays answer 404.
+      security: [{ deviceJwt: [] }]
+      responses:
+        "204": { description: Unpaired. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
   /v1/devices:
     get:
       tags: [devices]

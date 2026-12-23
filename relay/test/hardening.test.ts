@@ -146,7 +146,7 @@ describe("hub rate limits", () => {
     expect(over.status).toBe(429);
     expect(over.headers.get("retry-after")).toBe("1");
     expect(((await over.json()) as { error: { code: string } }).error.code).toBe("rate_limited");
-    // Unauthenticated requests count too, and the WebSocket upgrade is refused the same way.
+    // The WebSocket upgrade is refused the same way.
     const ws = new WebSocket(`${url.replace("http", "ws")}/t/${a.tid}/v1/ws`, { headers: a.auth });
     const res = await new Promise<{ status?: number; retry?: string | string[] }>((resolve) =>
       ws.once("unexpected-response", (_req, r) => resolve({ status: r.statusCode, retry: r.headers["retry-after"] })),
@@ -157,6 +157,36 @@ describe("hub rate limits", () => {
     // Unknown tenants get no bucket.
     await fetch(`${url}/t/tnt_00000000000000000000000000/v1/status`);
     expect(hub.rate.size).toBe(2);
+  });
+
+  it("requests without a working credential don't spend what the tenant's agent and phones have", async () => {
+    await startHub({ hubRatePerS: 0.01, hubRateBurst: 3 });
+    const a = await createTenant();
+    const b = await createTenant();
+    const status = async (headers: Record<string, string>) => (await fetch(`${url}/t/${a.tid}/v1/status`, { headers })).status;
+    const code = async () => {
+      const t = await app!.inject({ method: "POST", url: `/admin/v1/tenants/${a.tid}/pairing-tokens`, headers: ADMIN });
+      return (t.json() as { pairing_token: string }).pairing_token;
+    };
+    const pair = async (pairing_token: string) =>
+      fetch(`${url}/t/${a.tid}/v1/pair`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ pairing_token, device_name: "Pixel", platform: "android" }),
+      });
+    const pick = async (r: Response) => ({ authorization: `Bearer ${((await r.json()) as { device_jwt: string }).device_jwt}` });
+    // Pairing carries no credential: it takes from the second bucket.
+    const gone = await pick(await pair(await code()));
+    const phone = await pick(await pair(await code()));
+    expect((await fetch(`${url}/t/${a.tid}/v1/device`, { method: "DELETE", headers: gone })).status).toBe(204);
+
+    // A revoked phone, no credential, a made-up one and another tenant's key share what is left.
+    expect(await status(gone)).toBe(401);
+    for (const h of [gone, {}, { authorization: "Bearer nope" }, b.auth]) expect(await status(h as Record<string, string>)).toBe(429);
+    // The account still has its own.
+    expect(await status(a.auth)).toBe(200);
+    expect(await status(phone)).toBe(200);
+    expect(await status(phone)).toBe(429);
   });
 
   it("TokenBuckets refills, bounds its keys and forgets full buckets", () => {

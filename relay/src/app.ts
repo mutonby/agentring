@@ -122,6 +122,10 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Bu
     bodyLimit: 64 * 1024,
   });
   await app.register(websocket, { options: { maxPayload: 64 * 1024 } });
+  // Messages and credentials: an HTTP client (the iPhone's URL cache) must not keep them on disk.
+  app.addHook("onRequest", async (_req, reply) => {
+    reply.header("cache-control", "no-store");
+  });
 
   const provider: PushProvider | undefined =
     opts.pushProvider ?? (cfg.fcm ? new FcmProvider(cfg.fcm.serviceAccountFile, cfg.fcm.apiBase) : undefined);
