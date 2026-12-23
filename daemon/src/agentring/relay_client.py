@@ -5,6 +5,8 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import ssl
+from functools import lru_cache
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -59,6 +61,13 @@ def check_relay_url(url: str) -> None:
                                  f"Use https://, or set {ALLOW_INSECURE_ENV}=1 if that network is safe")
 
 
+@lru_cache(maxsize=1)
+def _tls_context() -> ssl.SSLContext:
+    """One TLS context for every client. Each would otherwise load its own copy of the trust
+    store (~0.7 MB), and the HTTP MCP server keeps a client per API key and token."""
+    return httpx.create_ssl_context()
+
+
 class RelayError(Exception):
     def __init__(self, status: int, code: str, message: str):
         super().__init__(f"{code}: {message} (HTTP {status})")
@@ -76,6 +85,7 @@ class RelayClient:
             headers={"authorization": f"Bearer {api_key}", "user-agent": f"agentring-daemon/{__version__}"},
             timeout=timeout,
             transport=transport,
+            verify=_tls_context(),
         )
 
     def close(self) -> None:

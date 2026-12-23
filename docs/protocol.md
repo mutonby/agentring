@@ -103,7 +103,8 @@ value return the original message (idempotency for flaky mobile networks).
    20 s; the relay drops sockets silent for 60 s).
 
 Replay and `GET /v1/events` read the log in pages by `seq` (the primary key), at
-most 500 events per page for REST and 200 per WebSocket page, and a WebSocket
+most 500 events per page for REST and 200 per WebSocket page, never more than
+1 MiB of JSON in one page (`GET /v1/messages` too: follow `has_more`), and a WebSocket
 replay waits for the client to drain each page; with retention on
 (`AGENTRING_RETENTION_DAYS`) old events are gone, but `last_seq` never goes back.
 

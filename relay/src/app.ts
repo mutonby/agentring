@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import websocket from "@fastify/websocket";
-import Fastify, { type FastifyInstance, type FastifyServerOptions } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import { Auth, sha256 } from "./auth.js";
 import { type Config, dbPath, trustedHops } from "./config.js";
 import type { Ctx } from "./context.js";
@@ -13,6 +13,7 @@ import { newId, randomToken } from "./ids.js";
 import { LiveKitServer, type LiveKitService } from "./livekit.js";
 import type { PushConfig } from "./protocol.js";
 import { type Limits, UNLIMITED } from "./quota.js";
+import { maxInFlight } from "./rate-limit.js";
 import { PushDispatcher } from "./push/dispatcher.js";
 import { pruneOld, RETENTION_EVERY_MS } from "./retention.js";
 import { ApnsProvider, type ApnsSender } from "./push/apns.js";
@@ -23,6 +24,23 @@ import { messageRoutes } from "./routes/messages.js";
 import { pairingRoutes } from "./routes/pairing.js";
 import { systemRoutes } from "./routes/system.js";
 import { WsHub, wsRoutes } from "./routes/ws.js";
+
+/** Longest URL and Host written to the log: a client picks both, and must not pick the log's size. */
+export const MAX_LOGGED_URL = 512;
+
+/** Fastify's own fields for a request, with the client-chosen ones cut. */
+export const logSerializers = {
+  req: (req: FastifyRequest) => ({
+    method: req.method,
+    url: req.url.slice(0, MAX_LOGGED_URL),
+    host: req.host?.slice(0, MAX_LOGGED_URL),
+    remoteAddress: req.ip,
+    remotePort: req.socket?.remotePort,
+  }),
+};
+
+/** List pages (messages, events, calls) being built or sent at once, per relay or tenant. */
+export const MAX_LISTS_IN_FLIGHT = 32;
 
 export interface BuildOptions {
   logger?: FastifyServerOptions["logger"];
@@ -98,7 +116,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Bu
   }
 
   const app = Fastify({
-    ...(opts.loggerInstance ? { loggerInstance: opts.loggerInstance } : { logger: opts.logger ?? true }),
+    ...(opts.loggerInstance ? { loggerInstance: opts.loggerInstance } : { logger: opts.logger ?? { serializers: logSerializers } }),
     // A hop count, not `true`: the left of X-Forwarded-For is whatever the client sent.
     trustProxy: trustedHops(cfg),
     bodyLimit: 64 * 1024,
@@ -127,6 +145,8 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Bu
     livekit: opts.livekit ?? (cfg.livekit ? new LiveKitServer(cfg.livekit) : undefined),
     limits: opts.tenant?.limits ?? (() => UNLIMITED),
     roomPrefix: opts.tenant?.roomPrefix ?? "",
+    hosted: opts.tenant !== undefined,
+    listGate: maxInFlight(MAX_LISTS_IN_FLIGHT),
   };
   if (!ctx.livekit && !opts.tenant) app.log.warn("LiveKit is not configured: calls are disabled");
   const calls = new Calls(ctx);

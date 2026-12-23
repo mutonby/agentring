@@ -27,6 +27,7 @@ import resource
 import secrets
 import signal
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -57,6 +58,7 @@ SESSION_IDLE_S = 24 * 3600.0
 MAX_SESSIONS = 10_000
 MAX_SESSIONS_PER_TENANT = 20
 MAX_OPEN_TENANTS = 256
+MAX_CLIENTS_PER_TENANT = 8  # relay clients kept per tenant, one per key or token; one more drops the least used
 IDLE_CONNECTION_S = 75.0
 HEAD_TIMEOUT_S = 10.0  # a connection's first request line and headers, all of them
 READ_TIMEOUT_S = 30.0  # a request body, all of it (read only once the request is authenticated)
@@ -70,7 +72,7 @@ DEFAULT_MAX_RESPONSE = 8 * 1024 * 1024
 WRITE_TIMEOUT_S = 30.0  # a client gets this long to take what we wrote, like READ_TIMEOUT_S the other way
 DISCONNECT_POLL_S = 1.0
 SWEEP_S = 3600.0  # how often to look for mirrors of deleted tenants (hub mode)
-SWEEP_PACE_S = 0.05  # between two tenants: checking one makes the hub load it
+SWEEP_PACE_S = 0.05  # between two tenants
 AGENT_TOKEN_TTL_S = 3600  # a call's own agent token (the hub's maximum)
 
 _UNPARSABLE = object()  # a request body that is not JSON
@@ -433,7 +435,8 @@ class KeyResolver:
 class _Open:
     tools: AgentringTools  # the tenant's store and locks; each request gets a view with its own key's client
     relay_url: str
-    clients: dict[str, RelayClient] = field(default_factory=dict)  # by hash of the API key
+    clients: dict[str, RelayClient] = field(default_factory=dict)  # by hash of the API key, least recently used first
+    in_use: Counter[str] = field(default_factory=Counter)  # open requests per key hash
     active: int = 0
     last_used: float = 0.0
     retired: list[RelayClient] = field(default_factory=list)  # clients of dropped keys, closed when idle
@@ -476,9 +479,9 @@ class TenantPool:
                                    call_slots=self.call_slots, upgrade_url=self.upgrade_url)
             e = self._open[tenant.tenant_id] = _Open(tools, tenant.base_url, {key_hash(api_key): client})
         h = key_hash(api_key)
-        client = e.clients.get(h)
-        if client is None:
-            client = e.clients[h] = RelayClient(tenant.base_url, api_key)
+        client = e.clients.pop(h, None) or RelayClient(tenant.base_url, api_key)
+        e.clients[h] = client  # last: the most recently used
+        e.in_use[h] += 1
         e.active += 1
         e.last_used = time.monotonic()
         view = e.tools.with_client(client, tenant.base_url)
@@ -507,6 +510,10 @@ class TenantPool:
             if c is not None and c.unauthorized:
                 e.retired.append(e.clients.pop(h))
                 refused = c.unauthorized
+            e.in_use[h] -= 1
+            if e.in_use[h] <= 0:
+                del e.in_use[h]
+            self._drop_spare(e)
         e.active = max(0, e.active - 1)
         e.last_used = time.monotonic()
         if e.active == 0 and not e.tools.busy:
@@ -514,6 +521,18 @@ class TenantPool:
                 c.close()
             e.retired.clear()
         return refused
+
+    def _drop_spare(self, e: _Open) -> None:
+        """OAuth clients come back with a new token every hour, or as often as they like: over
+        the cap, the least recently used clients without an open request go. A key that comes
+        back later just gets a new one."""
+        spare = [h for h in e.clients if h not in e.in_use][: max(0, len(e.clients) - MAX_CLIENTS_PER_TENANT)]
+        for h in spare:
+            c = e.clients.pop(h)
+            if e.tools.busy:  # a cancelled request's thread may still be using it
+                e.retired.append(c)
+            else:
+                c.close()
 
     def _evict(self) -> None:
         if len(self._open) < self.max_open:

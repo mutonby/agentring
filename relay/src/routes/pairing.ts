@@ -2,10 +2,10 @@ import type { FastifyInstance } from "fastify";
 import { randomBytes } from "node:crypto";
 import { sha256 } from "../auth.js";
 import { type Ctx, principal, requireAgentKey, requireAuth } from "../context.js";
-import { ApiError, notFound } from "../errors.js";
+import { ApiError, forbidden, notFound } from "../errors.js";
 import { newId, randomToken } from "../ids.js";
 import type { Device, Schemas } from "../protocol.js";
-import { checkPair } from "../quota.js";
+import { activeDevices, checkPair } from "../quota.js";
 
 const PAIR_WINDOW_MS = 60_000;
 /** APNs device and PushKit tokens: hex, 32 bytes today; Apple says not to rely on the length. */
@@ -91,7 +91,13 @@ export function pairingRoutes(app: FastifyInstance, ctx: Ctx): void {
         },
       },
     },
-    async (req, reply) => reply.code(201).send(createPairingToken(ctx, req.body?.ttl_s ?? 600)),
+    async (req, reply) => {
+      // Hosted: agents hold the API key, so it must not add a phone that answers for the user.
+      if (ctx.hosted && activeDevices(db) > 0) {
+        throw forbidden("A phone is already paired with this account; pair another one from the dashboard");
+      }
+      return reply.code(201).send(createPairingToken(ctx, req.body?.ttl_s ?? 600));
+    },
   );
 
   app.post<{ Body: Schemas["PairRequest"] }>(
@@ -143,6 +149,8 @@ export function pairingRoutes(app: FastifyInstance, ctx: Ctx): void {
         .prepare("UPDATE pairing_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?")
         .run(now, tokenHash, now);
       if (res.changes !== 1) throw invalid();
+      // Hosted: tokens the API key created while there was no phone must not add a second one.
+      if (ctx.hosted && activeDevices(db) === 0) db.prepare("DELETE FROM pairing_tokens WHERE used_at IS NULL").run();
 
       const deviceId = newId("dev");
       const pushSecret = randomBytes(32).toString("base64url");
@@ -243,6 +251,7 @@ export function pairingRoutes(app: FastifyInstance, ctx: Ctx): void {
     "/v1/devices/:device_id",
     { preHandler: requireAgentKey(ctx) },
     async (req, reply) => {
+      if (ctx.hosted) throw forbidden("Remove phones of a hosted account from its dashboard");
       revokeDevice(ctx, req.params.device_id);
       req.log.info({ device: req.params.device_id }, "device revoked");
       return reply.code(204).send();

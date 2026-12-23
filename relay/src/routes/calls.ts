@@ -630,7 +630,7 @@ export function callRoutes(app: FastifyInstance, ctx: Ctx, calls: Calls): void {
   app.get<{ Querystring: { limit?: number; before?: string } }>(
     "/v1/calls",
     {
-      preHandler: auth,
+      preHandler: [auth, ctx.listGate],
       schema: {
         querystring: {
           type: "object",

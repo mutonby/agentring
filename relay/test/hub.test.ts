@@ -399,6 +399,56 @@ describe("hub mode", () => {
     expect(r.status).toBe(401);
   });
 
+  it("reads a tenant for the control plane without loading it or keeping it loaded", async () => {
+    await app.close();
+    await start(50);
+    const a = await createTenant({ messages_per_day: 100 });
+    await pair(a.tid);
+    await http("POST", `/t/${a.tid}/v1/messages`, a.auth, { text: "hi" });
+    const read = async () => (await app.inject({ method: "GET", url: `/admin/v1/tenants/${a.tid}`, headers: ADMIN })).json();
+    const loaded = await read();
+    expect(loaded.usage).toMatchObject({ messages_today: 1, devices: 1 });
+
+    // Read again and again, as the control plane does: it still counts as idle and is unloaded.
+    await new Promise((r) => setTimeout(r, 60));
+    await read();
+    await hub.sweep();
+    expect(hub.loadedCount()).toBe(0);
+    expect(await read()).toEqual(loaded);
+    expect(hub.loadedCount()).toBe(0);
+
+    // The next real request loads it again with its data.
+    expect((await http("GET", `/t/${a.tid}/v1/messages`, a.auth)).json.messages).toHaveLength(1);
+    expect(hub.loadedCount()).toBe(1);
+    const gone = await app.inject({ method: "GET", url: "/admin/v1/tenants/tnt_00000000000000000000000000", headers: ADMIN });
+    expect(gone.statusCode).toBe(404);
+    expect(gone.json().error.message).toBe("Tenant not found");
+  });
+
+  it("lets the API key pair only the first phone of a hosted account, and never remove one", async () => {
+    const a = await createTenant();
+    const first = await http("POST", `/t/${a.tid}/v1/pairing-tokens`, a.auth, {});
+    const spare = await http("POST", `/t/${a.tid}/v1/pairing-tokens`, a.auth, {});
+    expect([first.status, spare.status]).toEqual([201, 201]);
+    const body = { pairing_token: first.json.pairing_token, device_name: "Pixel", platform: "android" };
+    const phone = await http("POST", `/t/${a.tid}/v1/pair`, {}, body);
+    expect(phone.status).toBe(201);
+
+    // A token created before that phone was paired can't bring in a second one.
+    const late = await http("POST", `/t/${a.tid}/v1/pair`, {}, { ...body, pairing_token: spare.json.pairing_token });
+    expect(late.status).toBe(401);
+    expect(late.json.error.code).toBe("invalid_pairing_token");
+
+    expect((await http("POST", `/t/${a.tid}/v1/pairing-tokens`, a.auth, {})).status).toBe(403);
+    expect((await http("DELETE", `/t/${a.tid}/v1/devices/${phone.json.device_id}`, a.auth)).status).toBe(403);
+    expect((await http("GET", `/t/${a.tid}/v1/devices`, a.auth)).json.devices).toHaveLength(1);
+
+    // The dashboard (admin API) still does both.
+    expect((await pair(a.tid, "Second")).status).toBe(201);
+    const del = await app.inject({ method: "DELETE", url: `/admin/v1/tenants/${a.tid}/devices/${phone.json.device_id}`, headers: ADMIN });
+    expect(del.statusCode).toBe(204);
+  });
+
   it("closes an agent socket when its short-lived token expires", async () => {
     const a = await createTenant();
     const { agent_token } = hub.issueAgentToken(a.tid, 1);

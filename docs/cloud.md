@@ -30,7 +30,9 @@ Enabled with `AGENTRING_HUB=1`. Each tenant is a full relay instance (its own SQ
 file, relay id, JWT secret, API key, event log, calls) mounted under a path:
 
 - **Tenant base URL:** `{AGENTRING_PUBLIC_URL}/t/{tenant_id}`. Everything under it is
-  the normal relay API from `protocol/relay.openapi.yaml`, unchanged. The QR code's
+  the normal relay API from `protocol/relay.openapi.yaml`, with one difference: the API
+  key, which agents hold, pairs only the account's first phone and removes none (`403`);
+  the control plane does it through the admin API. The QR code's
   `relay_url` is the tenant base URL, so the app and the daemon need no changes.
 - **Tenant id:** `tnt_` + ULID (`^tnt_[0-9A-HJKMNP-TV-Z]{26}$`).
 - **Data:** `{AGENTRING_DATA_DIR}/hub.db` (tenant registry, usage) and
@@ -40,7 +42,8 @@ file, relay id, JWT secret, API key, event log, calls) mounted under a path:
   `{tenant_id}.{call_id}`; the hub receives the LiveKit webhook at
   `/v1/livekit/webhook` and hands it to the tenant named in the room.
 - **Tenants are loaded lazily** on first request and unloaded after 15 min without
-  requests, open sockets or open calls. On start the hub loads the tenants that have a
+  requests, open sockets or open calls. `GET /admin/v1/tenants/{tid}` doesn't load a
+  tenant or count as a request: polling it keeps nothing in memory. On start the hub loads the tenants that have a
   ringing or active call, so their timers keep running.
 - **Disabled tenant:** every tenant request gets `403 tenant_disabled`.
 - **No tenant-less API:** `/v1/*` (other than the LiveKit webhook) answers 404 in hub mode.
