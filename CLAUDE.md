@@ -82,7 +82,7 @@ CI (`.github/workflows/android.yml`) builds the APK, starts a relay, boots an
 API 34 emulator, runs `M1EndToEndTest` (pair via UI → WS message → read receipt
 → reply in app → signed push → notification inline reply), checks
 `agentring replies`, uploads screenshots, and replaces the `android-preview`
-pre-release with `agentring.apk`.
+pre-release with `agentring-preview.apk`.
 
 Local real-phone test: `scripts/device-test.sh [apk]` or `--instrumented`.
 

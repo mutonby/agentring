@@ -117,9 +117,10 @@ the daemon on the VPS instead, next to the relay, see the `daemon` profile at th
 1. On the phone, install agentring from
    [Google Play](https://play.google.com/store/apps/details?id=dev.agentring.app). This is the
    recommended way: Play keeps the app up to date, and the same app works with your own relay
-   (you pair it with your relay's QR code below). If you'd rather not use Play, download `agentring.apk` from the
-   [latest release](https://github.com/mutonby/agentring/releases) and install it (Android
-   asks you to allow installs from your browser once). The two are signed with different
+   (you pair it with your relay's QR code below). If you'd rather not use Play, download `agentring-X.Y.Z.apk` from the
+   [latest release](https://github.com/mutonby/agentring/releases/latest) and install it (Android
+   asks you to allow installs from your browser once). Not the one in `android-preview`: that
+   is a test build, signed with a public key ([SECURITY.md](../SECURITY.md#android-signing-key)). The two are signed with different
    keys, so to switch from one to the other, uninstall the app first.
 2. Open it and tap **Get started**. It asks, one by one, for notifications, the microphone,
    full-screen calls on the lock screen and unrestricted battery use: allow them all.

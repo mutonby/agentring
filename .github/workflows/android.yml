@@ -123,9 +123,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          mv app-release.apk agentring.apk
+          mv app-release.apk agentring-preview.apk
           gh release delete android-preview --cleanup-tag --yes || true
-          gh release create android-preview agentring.apk \
+          gh release create android-preview agentring-preview.apk \
             --prerelease --target "$GITHUB_SHA" \
             --title "Android preview (${GITHUB_REF_NAME}, ${GITHUB_SHA::7})" \
-            --notes "Preview build of the agentring Android app from ${GITHUB_SHA}, signed with the public debug key (see SECURITY.md). Passed the emulator end-to-end test. Install agentring.apk on your phone (allow installs from unknown sources)."
+            --notes "Preview build of the agentring Android app from ${GITHUB_SHA}, signed with the public debug key (see SECURITY.md). Passed the emulator end-to-end test. For testing only: to use agentring, install it from Google Play or the latest release."

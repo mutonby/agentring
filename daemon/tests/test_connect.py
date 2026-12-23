@@ -237,6 +237,18 @@ def test_cli(homes: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert [s["status"] for s in out["steps"]] == ["added", "added", "added", "skipped"]
 
 
+def test_cli_says_what_the_agent_may_do_on_a_call(homes: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    r = CliRunner().invoke(app, ["connect", "hermes"])
+    assert r.exit_code == 0, r.output
+    assert "anything it can do on this computer" in r.output and "Hermes 1.0 or later" in r.output
+    # Nothing to say when it can't be consulted from a call.
+    r = CliRunner().invoke(app, ["connect", "hermes", "--no-consult"])
+    assert r.exit_code == 0 and "on a call" not in r.output
+    monkeypatch.setenv("AGENTRING_API_KEY", "ak_test")
+    r = CliRunner().invoke(app, ["connect", "hermes", "--url", "https://agentring.io/mcp"])
+    assert r.exit_code == 0 and "on a call" not in r.output
+
+
 def test_files_with_a_key_end_up_private_whatever_their_mode_was(homes: Path) -> None:
     env = homes / "hermes" / ".env"
     env.parent.mkdir(parents=True, exist_ok=True)

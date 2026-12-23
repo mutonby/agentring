@@ -271,8 +271,9 @@ AGENTRING_API_KEY=ak_... agentring connect hermes --url https://agentring.io/mcp
 2. **Skill.** Installs [`skills/agentring`](../skills/agentring) (OpenClaw: `openclaw skills
    install --global`; Hermes: `~/.hermes/skills/agentring`). `--no-skill` skips it.
 3. **Consult from a call.** Adds the harness to `~/.agentring/agents.yaml` with the
-   recipe below (comments in the file are kept). Not with `--url`: a remote server never
-   runs commands. `--no-consult` skips it.
+   recipe below (comments in the file are kept), so on a call it can do whatever it can do
+   on your computer ([limit it](#you-consult-your-agent-from-a-call-agentsyaml)). Not with
+   `--url`: a remote server never runs commands. `--no-consult` skips it.
 
 Then OpenClaw picks the server up on the next turn (`openclaw mcp probe agentring`
 checks it); in Hermes run `/reload-mcp` or start a new session (`hermes mcp test
@@ -306,17 +307,23 @@ agents:
 ```
 
 Keep only the ones you use, and check each with `agentring agents ask <name> "…"`.
-They start read-only or with the harness's own approval rules. Widen them on
-purpose, knowing the voice AI acts on what it hears:
+The Claude Code and Codex recipes are read-only. The other three act with the
+permissions the harness already has, which can mean running commands without asking
+you. Decide it on purpose, knowing the voice AI acts on what it hears:
 
 - **Claude Code**: `plan` can look but not change anything. To let it act, use
   `--permission-mode acceptEdits` with a narrow `--allowedTools` list.
 - **Codex**: `--sandbox workspace-write` lets it edit files under `cwd`. Add
   `--skip-git-repo-check` if `cwd` is not a git repo.
-- **opencode**: uses its permission config; don't add `--auto` (approves
-  everything). With `opencode serve` running, `--attach http://localhost:4096`
+- **opencode**: uses its permission config, which allows almost everything by
+  default: make it ask, or refuse, for shell commands and edits
+  ([permissions](https://opencode.ai/docs/permissions/)), and don't add `--auto`
+  (approves everything). With `opencode serve` running, `--attach http://localhost:4096`
   skips the start-up cost.
-- **Hermes**: `-z` prints only the final answer. Don't add `--yolo` for the phone.
+- **Hermes**: `-z` prints only the final answer. Don't add `--yolo` for the phone, and
+  use Hermes 1.0 or later: up to 0.23.0, `-z` approved every command by itself.
+- **OpenClaw**: runs commands on its host without asking unless you set an allowlist or
+  approvals ([exec approvals](https://docs.openclaw.ai/tools/exec-approvals)).
 
 #### OpenClaw
 

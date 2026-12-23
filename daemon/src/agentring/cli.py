@@ -887,6 +887,13 @@ def connect(
         typer.echo("\nOpenClaw picks it up on the next turn. Check: openclaw mcp probe agentring")
     else:
         typer.echo("\nIn Hermes, run /reload-mcp or start a new session. Check: hermes mcp test agentring")
+    if consult and not url:
+        limits = ("OpenClaw runs commands without asking unless you set exec approvals."
+                  if harness.lower() == "openclaw" else
+                  "Use Hermes 1.0 or later: older versions approve every command in this mode.")
+        typer.echo("\nNote: on a call, the voice AI can ask it to do anything it can do on this computer. "
+                   f"{limits}\nTo limit it, see docs/agents.md; to take it out of calls, delete it from "
+                   "agents.yaml (or connect with --no-consult).")
 
 
 def main() -> None:
