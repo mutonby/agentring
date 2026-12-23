@@ -959,7 +959,7 @@ def test_the_last_shared_slot_is_not_for_users_whose_calls_go_unanswered(monkeyp
         return False
 
     monkeypatch.setattr(mcp_server.AgentringTools, "__init__", same_user)
-    for i in range(3):
+    for i in range(mcp_server.LOUD_UNANSWERED_PER_HOUR):
         slots.used = 2  # only the last shared slot is left: still theirs
         assert _mcp_call(monkeypatch, tmp_path / f"a{i}", call_slots=slots, call_priority=free)[0]["answered"] is False
         assert len(loud) == i + 1 and slots.used == 2

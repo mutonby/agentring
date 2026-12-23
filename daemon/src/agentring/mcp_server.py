@@ -64,7 +64,7 @@ TEXT_MAX = 4000  # the relay's limit on a message
 VOICE_MAX = 64
 ID_MAX = 128  # reply_to: a msg_id or call_id
 UNANSWERED_UNDER_S = 5  # a call hung up this soon counts as unanswered, as on the relay
-LOUD_UNANSWERED_PER_HOUR = 3  # from here on, no taking the last shared line (see CallSlots)
+LOUD_UNANSWERED_PER_HOUR = 8  # from here on, no taking the last shared line (see CallSlots)
 MAX_LAST_SENT = 100  # sessions of one user whose last message is remembered
 
 TOOLS: list[dict[str, Any]] = [

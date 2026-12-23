@@ -145,7 +145,7 @@ marks a tenant for the reserved voice slots of `mcp-http`. Only the full admin t
 set it (create or `PATCH`); the scoped MCP token can only read it with `GET`.
 The control plane sets `priority: true` on paying tenants; `mcp-http` keeps
 `AGENTRING_MCP_RESERVED_PRIORITY_CALLS` (default 1) of its `AGENTRING_MCP_MAX_CALLS` for them.
-Of the other slots, the last free one is not for a tenant without priority that has had 3 or more
+Of the other slots, the last free one is not for a tenant without priority that has had 8 or more
 unanswered calls in the past hour: a call holds its slot while it rings.
 
 **Agent tokens** let the control plane act as a tenant's agent without keeping its API
