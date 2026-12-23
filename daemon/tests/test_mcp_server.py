@@ -206,10 +206,27 @@ def test_get_replies_says_which_answer_the_agents_last_message(tmp_path):
     replies, noted = read(b)
     assert len(replies) == 5 and noted and not any(ok for _, ok in replies)
 
-    # Restarted before the answer came: it is for the last message sent.
+    # A yes read after the agent sent something else still says what it was for.
+    q = asyncio.run(a.send_message("Deploy v2?"))["msg_id"]
+    relay.write("user", "go ahead")
+    asyncio.run(a.send_message("Meanwhile: the tests are green"))
+    (late,) = asyncio.run(a.get_replies())["replies"]
+    assert late["answers_msg_id"] == q and late["answers_last_message"] is False
+
+    # Restarted before the answer came: it can't tell whose the last message was, but it says which.
+    last = asyncio.run(b.send_message("Now?"))["msg_id"]
     relay.write("user", "sure")
     b.close()
-    assert read(tools("b")) == ([("sure", True)], False)
+    out = asyncio.run(tools("b").get_replies())
+    assert out["note"] == NOT_AN_ANSWER
+    assert [(r["answers_msg_id"], r["answers_last_message"]) for r in out["replies"]][-1] == (last, None)
+
+    # Written before any agent sent anything: it answers nothing.
+    relay = _FakeRelay()
+    relay.write("user", "hi")
+    c = AgentringTools(relay, Store(tmp_path / "c.db"), poll_s=0.01)  # type: ignore[arg-type]
+    (hi,) = asyncio.run(c.get_replies())["replies"]
+    assert hi["answers_msg_id"] is None and hi["answers_last_message"] is False
 
 
 def test_sessions_of_one_user_keep_their_own_last_message(tmp_path):
@@ -228,16 +245,18 @@ def test_sessions_of_one_user_keep_their_own_last_message(tmp_path):
         return view
 
     def read(session: str | None) -> list:
-        return [r["answers_last_message"] for r in asyncio.run(of(session).get_replies())["replies"]]
+        return [(r["answers_msg_id"], r["answers_last_message"]) for r in asyncio.run(of(session).get_replies())["replies"]]
 
     asyncio.run(of("deployer").send_message("Deploy to production?"))
-    asyncio.run(of("mail").send_message("Do you get my messages?"))
+    mail = asyncio.run(of("mail").send_message("Do you get my messages?"))["msg_id"]
     relay.write("user", "yes")
-    assert read("deployer") == [False]
+    assert read("deployer") == [(mail, False)]
     relay.write("user", "yes")
-    assert read("mail") == [True]
-    relay.write("user", "yes")
-    assert read(None) == [True]  # no session: whoever wrote last
+    assert read("mail") == [(mail, True)]
+    for session in (None, "deployer after a restart"):  # it can't tell who is asking: never "true"
+        asyncio.run(of(session).get_replies())
+        relay.write("user", "yes")
+        assert read(session) == [(mail, None)]
     for i in range(MAX_LAST_SENT + 5):
         asyncio.run(of(f"s{i}").send_message("hi"))
     assert len(shared._last_sent) == MAX_LAST_SENT

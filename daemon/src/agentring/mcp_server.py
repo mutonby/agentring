@@ -79,9 +79,9 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "get_replies",
         "description": ("The user's new replies (each one is returned once). With wait_s, waits up to that many "
-                        "seconds for a reply if there is none yet. A reply with `answers_last_message` false was "
-                        "written before your last message or after another agent's: never take it as a yes to what "
-                        "you last asked."),
+                        "seconds for a reply if there is none yet. `answers_msg_id` is the message each reply answers: "
+                        "a yes is permission only for what that message asked, if you sent it (send_message gave you "
+                        "its msg_id). `answers_last_message` says whether that is your last one; null: compare the ids."),
         "inputSchema": {"type": "object", "properties": {
             "wait_s": {"type": "integer", "minimum": 0, "maximum": 3600,
                        "description": "Seconds to wait for a reply (default 0: return at once)."},
@@ -116,9 +116,10 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
-NOT_AN_ANSWER = ("Replies with answers_last_message false do not answer your last message: the user wrote them before "
-                 "it, or after a message from another agent. Read them and act on what they say, but don't take one as "
-                 "permission for what you last asked: if you need a yes, wait for it or ask again.")
+NOT_AN_ANSWER = ("Not every reply here is known to answer your last message (answers_last_message false: it doesn't; null: "
+                 "this server can't tell which one was yours). answers_msg_id is the message the user had last got when "
+                 "they wrote it. A yes counts for what that message asked, if it is one you sent (send_message gave you "
+                 "its msg_id); don't take it as permission for anything else: for that, wait for a yes or ask again.")
 
 
 class ToolError(Exception):
@@ -352,10 +353,10 @@ class AgentringTools:
             if cancelled is not None and cancelled.is_set():
                 return []  # nobody will get them: leave them for the next get_replies
             # The message a reply answers: the one it says or, as most apps don't, the last one the user
-            # had got when they wrote it. An agent that has sent none yet reads for whoever was last.
-            last = self._last_sent.get(self.session or "") or self.store.last_agent_message()
-            answers = {r["msg_id"]: last is not None and last == (
-                r["reply_to"] or self.store.last_agent_message(before=r["msg_id"])) for r in rows}
+            # had got when they wrote it. Whether that is this agent's last is only known if it sent one
+            # in this session; other agents of the user may have sent it.
+            last = self._last_sent.get(self.session) if self.session is not None else None
+            answers = {r["msg_id"]: r["reply_to"] or self.store.last_agent_message(before=r["msg_id"]) for r in rows}
             now = int(time.time() * 1000)
             if rows:
                 self.store.mark_delivered([r["msg_id"] for r in rows], now)
@@ -367,8 +368,9 @@ class AgentringTools:
                     pass  # the read receipt is cosmetic
         return [{"msg_id": r["msg_id"], "text": r["text"], "reply_to": r["reply_to"],
                  "at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["created_at"] / 1000)),
-                 "age_s": max(0, (now - r["created_at"]) // 1000), "answers_last_message": answers[r["msg_id"]]}
-                for r in rows]
+                 "age_s": max(0, (now - r["created_at"]) // 1000), "answers_msg_id": to,
+                 "answers_last_message": False if to is None else to == last if last else None}
+                for r in rows for to in [answers[r["msg_id"]]]]
 
     async def get_replies(self, wait_s: int = 0) -> dict[str, Any]:
         if isinstance(wait_s, bool) or not isinstance(wait_s, (int, float)) or not math.isfinite(wait_s):

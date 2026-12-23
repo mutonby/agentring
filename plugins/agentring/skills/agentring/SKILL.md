@@ -19,8 +19,10 @@ up, follow [references/setup.md](references/setup.md).
   question with an obvious default. Keep it short; it is read on a lock screen.
 - **`get_replies(wait_s=…)`** after asking something: wait a few minutes
   (`wait_s` 300–900) instead of polling in a loop. Each reply is returned once.
-  Before anything you can't undo, only a yes with `answers_last_message: true` counts:
-  the others were written before your last message or after another agent's.
+  Before anything you can't undo, check what a yes was for: it counts only for the
+  message in its `answers_msg_id`, if that is one you sent (`send_message` returned its
+  `msg_id`). If replies come without that field (an older agentring), go by their text
+  and time; don't ask again just for that.
 - **`call`** only when it is urgent or needs a conversation: production is down,
   a decision blocks you and a message got no answer, or the user asked for a call.
   Set `urgent: true` only for real emergencies (it rings through Do Not Disturb).
