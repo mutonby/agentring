@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
+import ssl
 import stat
 import threading
 import time
@@ -1111,6 +1112,60 @@ def test_hub_status_shows_the_public_relay_address_and_errors_hide_the_internal_
     finally:
         srv.pool.close_all()
         asyncio.run(srv.resolver.aclose())
+
+
+def test_a_tenant_keeps_few_relay_clients_and_never_loses_one_in_use(tmp_path: Path):
+    srv = hub_server(tmp_path, lambda req: not_found())
+    tenant = Tenant("tnt_A", "http://127.0.0.1:9/t/tnt_A")
+    pool = srv.pool
+    try:
+        oldest = pool.acquire(tenant, "at_busy").client  # its request stays open all along
+        made = []
+        for i in range(50):  # an OAuth client that comes with a new token every time
+            made.append(pool.acquire(tenant, f"at_{i}").client)
+            pool.release("tnt_A", f"at_{i}")
+        clients = pool._open["tnt_A"].clients
+        assert len(clients) == mcp_http.MAX_CLIENTS_PER_TENANT
+        assert not oldest._http.is_closed and mcp_http.key_hash("at_busy") in clients
+        assert sum(not c._http.is_closed for c in made) == mcp_http.MAX_CLIENTS_PER_TENANT - 1
+        assert not pool._open["tnt_A"].retired
+
+        # A dropped token that comes back works again; one in the cache is reused.
+        assert not pool.acquire(tenant, "at_0").client._http.is_closed
+        assert pool.acquire(tenant, "at_49").client is made[49]
+        for key in ("at_0", "at_49", "at_busy"):
+            pool.release("tnt_A", key)
+        assert not pool._open["tnt_A"].in_use and pool._open["tnt_A"].active == 0
+    finally:
+        pool.close_all()
+
+
+def test_requests_open_at_once_with_many_keys_all_keep_their_client(tmp_path: Path):
+    srv = hub_server(tmp_path, lambda req: not_found())
+    tenant = Tenant("tnt_A", "http://127.0.0.1:9/t/tnt_A")
+    keys = [f"at_{i}" for i in range(mcp_http.MAX_CLIENTS_PER_TENANT + 5)]
+    try:
+        clients = [srv.pool.acquire(tenant, k).client for k in keys]
+        srv.pool.release("tnt_A", keys[0])
+        assert [c._http.is_closed for c in clients] == [True] + [False] * (len(keys) - 1)
+        for k in keys[1:]:
+            srv.pool.release("tnt_A", k)
+        assert len(srv.pool._open["tnt_A"].clients) == mcp_http.MAX_CLIENTS_PER_TENANT
+    finally:
+        srv.pool.close_all()
+
+
+def test_relay_clients_share_one_tls_context():
+    from agentring import relay_client
+
+    a, b = relay_client.RelayClient("https://a.example", "ak_a"), relay_client.RelayClient("https://b.example", "ak_b")
+    try:
+        ctx = {c._http._transport._pool._ssl_context for c in (a, b)}
+        assert ctx == {relay_client._tls_context()}
+        assert relay_client._tls_context().check_hostname and relay_client._tls_context().verify_mode == ssl.CERT_REQUIRED
+    finally:
+        a.close()
+        b.close()
 
 
 def test_tenant_priority_is_false_unless_the_hub_says_true(tmp_path: Path):
