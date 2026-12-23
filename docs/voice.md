@@ -110,10 +110,12 @@ limit), which also covers providers without a session limit (Grok, Phonic, `loca
   has spoken); `build_agent(..., before_tool=…)` and `AgentringTools(..., before_tool=…)`
   replace it.
   A clear yes is decided by word lists in some 40 languages (`agentring.voice.consent`), not
-  by the model: a no drops the request, and anything else ("yes, but…", a question, noise) is
-  asked again. "OK" works in every language. Only speech after the question counts, by when it
-  was said when the provider transcribes late (`Transcript.at`), and one yes answers only the
-  last question (requests made together are one question).
+  by the model: a no drops the request, and anything else is asked again, also a yes with other
+  words in it ("OK, one second", "yes, but…", "sure, what will it delete?"), unless they are on
+  the lists too ("yes, please do it now"). A plain "OK" works in every language. Only speech
+  after the question counts, by when it was said when the provider transcribes late
+  (`Transcript.at`), and one yes answers only the last question (requests made together are one
+  question).
 - An agent's answer is a note with `trusted=False`.
   `RealtimeBackend.send_text(text, *, respond, trusted=True)` gets that flag, and every
   built-in backend sends such a note fenced as data, with a random tag and a line telling

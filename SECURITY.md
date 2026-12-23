@@ -154,8 +154,9 @@ library's `before_tool` hook can block or rewrite a call. By default the voice A
 reads every tool request back and runs it only after a clear yes to it, said after the
 question and within a minute (`confirm_first`), so text from another program (the calling
 agent's `context`, an agent's answer, a tool's output) can't run a tool by itself. It
-goes by the call's transcript and it doesn't check what the voice AI said, or who
-answered: anyone on the call, or audible near the phone, can still say yes.
+goes by the call's transcript: a yes with other words in it ("OK, one second") is asked
+again. It doesn't check what the voice AI said, or who answered: anyone on the call, or
+audible near the phone, can still say yes.
 
 `consult_agent` runs a command agent as an argv list, never through a shell;
 the task text from the voice model is passed as a single argument (or on

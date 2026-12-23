@@ -703,6 +703,25 @@ def test_confirm_first_does_not_take_a_no_or_anything_else_for_a_yes(monkeypatch
     assert done == "done" and ran == ["deploy"]
 
 
+@pytest.mark.parametrize("said", ["Vale, para.", "Vale, olvídate.", "Sí, un momento.", "OK, forget it.", "OK, hang on.",
+                                  "That's okay, thanks.", "Está bien así, gracias."])
+def test_confirm_first_asks_again_when_a_yes_comes_with_something_else(monkeypatch, said):
+    from agentring.voice import quick
+
+    async def run():
+        s, ran, say, ask, request = _confirming(monkeypatch)
+        say(1000, "Hola.")
+        await request(1001)
+        ask(1002)
+        say(1004, said)
+        unclear, before = await request(1005), list(ran)
+        ask(1006)
+        say(1008, "OK.")  # one plain yes is enough then
+        return unclear, before, await request(1009), ran
+
+    assert asyncio.run(run()) == (quick.NOT_CLEAR, [], "done", ["deploy"])
+
+
 def test_confirm_first_only_counts_speech_after_the_question_and_for_a_while(monkeypatch):
     from agentring.voice import quick
 
@@ -752,7 +771,10 @@ def test_a_clear_yes():
     unclear: list[tuple[str, str]] = []
     for text in ("Yes.", "yeah go ahead", "Sure!", "OK", "Okay, do it.", "Yes, no problem.", "No problem.", "Yes please, why not?",
                  "Sí.", "Si.", "si, si", "sí hazlo", "Vale, adelante.", "Pues sí.", "Eh... vale.", "Dale", "Claro.", "Claro que sí", "De acuerdo",
-                 "Sí, no hay problema.", "Venga, sí.", "Sí.\n¿Cuándo estará?",
+                 "Sí, no hay problema.", "Venga, sí.", "Sí, por favor.", "Sí, hazlo ahora mismo.", "Vale, perfecto, gracias.",
+                 "Yes, that's correct, thank you.", "Go ahead and do it.", "OK then.", "Yes, both of them.", "<noise> Yes. [laughs]",
+                 "Ja, doe het nu.", "Ja, gör det nu.", "Oui, mais oui.", "Oui, s'il te plaît.", "Sì, grazie.", "Ja, danke.", "Tak, proszę.",
+                 "Да, пожалуйста.", "Evet, lütfen.", "好的，谢谢。", "可以的", "はい、やってください。", "네, 부탁드립니다.",
                  "Sim, pode fazer.", "Isso.", "Oui, vas-y.", "D’accord", "Bien sûr", "Sì, va bene.", "Certo.", "Ja.", "Ja, bitte.", "Ja mach das",
                  "Kein Problem", "Ja, doe maar.", "Ja tack, gör det", "Kyllä.", "Tak, zrób to.", "Ano.", "Da.", "Igen.", "Evet, tamam.",
                  "Ναι", "Да.", "Да, давай.", "Так, звісно", "نعم", "لا مشكلة", "כן, בסדר", "بله", "हाँ, ठीक है", "হ্যাঁ", "Ya, silakan", "Vâng.",
@@ -760,14 +782,21 @@ def test_a_clear_yes():
         yes.append((text, answer(text)))
     for text in ("No.", "no no no", "Nope", "Don't.", "Don’t do that", "No, gracias.", "No lo hagas.", "Mejor no.", "Espera.", "Não.", "Non.",
                  "Nein, nicht machen.", "Nee.", "Nej.", "Ei.", "Nie.", "Ne.", "Hayır.", "Όχι", "Нет.", "Не надо", "لا", "לא", "नहीं", "Tidak.",
-                 "Không.", "Đừng.", "ไม่", "不好", "不可以", "だめです", "いいえ", "아니요."):
+                 "Không.", "Đừng.", "ไม่", "不好", "だめです", "いいえ", "아니요.", "You can't do that.", "No, that's not right.",
+                 "Para.", "Un momento.", "Olvídate.", "Lo dejamos.", "Mañana.", "Forget it.", "Never mind.", "Hang on.", "Later.",
+                 "Laisse tomber.", "Vergiss es."):
         no.append((text, answer(text)))
     for text in ("", "   ", "Hello?", "¿Sí?", "¿Sí? Dime.", "Yes?", "¿Qué has dicho?", "Sí, bueno, no.", "Yes... wait, don't do it.", "Sí, pero espera.",
                  "¿Y si lo borramos mañana?", "Si lo haces mañana mejor", "el nombre correcto es Juan", "Hola, soy Ana.",
-                 "o texto da mensagem", "este ano", "okay?", "What would it do?", "はい?"):
+                 "o texto da mensagem", "este ano", "okay?", "What would it do?", "はい?", "不可以", "Sí.\n¿Cuándo estará?",
+                 # A yes with anything else: put off, turned down or a question.
+                 "Vale, para.", "Vale, olvídate.", "Sí, un momento.", "Vale, lo dejamos.", "Hazlo mañana.", "Vale, luego.", "Vale, ¿qué vas a borrar?",
+                 "Está bien así, gracias.", "OK, forget it.", "OK, hang on.", "OK, nevermind.", "Okay, one second.", "Okay, skip it.", "Do it later.",
+                 "That's okay, thanks.", "OK, I'll do it myself.", "OK, let me think.", "Before I say yes, tell me what it costs.",
+                 "D'accord, laisse tomber.", "Ok, vergiss es.", "Ok, laat maar.", "Да, потом.", "好的，明天吧", "はい、ちょっと", "네, 나중에"):
         unclear.append((text, answer(text)))
     assert [t for t, a in yes if a != "yes"] == []
-    assert [t for t, a in no if a == "yes"] == []
+    assert [t for t, a in no if a != "no"] == []
     assert [t for t, a in unclear if a != "unclear"] == []
 
 

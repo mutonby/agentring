@@ -72,8 +72,8 @@ def after_user_speech(session: CallSession, call: ToolCall) -> str | None:
 
 
 CONFIRM_FIRST = ("Not run yet. Tell the user in one short sentence exactly what you are about to do ({tool}: {args}) "
-                 "and ask them to confirm. Call it again with exactly the same arguments only after they clearly say "
-                 "yes; if they say no or hesitate, don't.")
+                 "and ask them for a plain yes or no. Call it again with exactly the same arguments only after they "
+                 "clearly say yes; if they say no or hesitate, don't.")
 NOT_CONFIRMED = ("Not run: the user hasn't answered since you asked them. If you have not asked out loud yet, ask. "
                  "Wait for their yes, then call it again.")
 NOT_CLEAR = ("Not run: what the user said was not a clear yes. Unless they turned it down, tell them again what you are "
