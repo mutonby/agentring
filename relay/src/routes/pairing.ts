@@ -149,6 +149,8 @@ export function pairingRoutes(app: FastifyInstance, ctx: Ctx): void {
         .prepare("UPDATE pairing_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?")
         .run(now, tokenHash, now);
       if (res.changes !== 1) throw invalid();
+      // Hosted: tokens the API key created while there was no phone must not add a second one.
+      if (ctx.hosted && activeDevices(db) === 0) db.prepare("DELETE FROM pairing_tokens WHERE used_at IS NULL").run();
 
       const deviceId = newId("dev");
       const pushSecret = randomBytes(32).toString("base64url");

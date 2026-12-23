@@ -428,10 +428,16 @@ describe("hub mode", () => {
   it("lets the API key pair only the first phone of a hosted account, and never remove one", async () => {
     const a = await createTenant();
     const first = await http("POST", `/t/${a.tid}/v1/pairing-tokens`, a.auth, {});
-    expect(first.status).toBe(201);
+    const spare = await http("POST", `/t/${a.tid}/v1/pairing-tokens`, a.auth, {});
+    expect([first.status, spare.status]).toEqual([201, 201]);
     const body = { pairing_token: first.json.pairing_token, device_name: "Pixel", platform: "android" };
     const phone = await http("POST", `/t/${a.tid}/v1/pair`, {}, body);
     expect(phone.status).toBe(201);
+
+    // A token created before that phone was paired can't bring in a second one.
+    const late = await http("POST", `/t/${a.tid}/v1/pair`, {}, { ...body, pairing_token: spare.json.pairing_token });
+    expect(late.status).toBe(401);
+    expect(late.json.error.code).toBe("invalid_pairing_token");
 
     expect((await http("POST", `/t/${a.tid}/v1/pairing-tokens`, a.auth, {})).status).toBe(403);
     expect((await http("DELETE", `/t/${a.tid}/v1/devices/${phone.json.device_id}`, a.auth)).status).toBe(403);

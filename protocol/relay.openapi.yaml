@@ -99,6 +99,7 @@ paths:
 
         On a hosted relay (hub mode) the API key only pairs the account's first phone:
         with one already paired it gets `403`, and more are paired from the dashboard.
+        Pairing that phone deletes the account's other unused tokens.
       security: [{ agentKey: [] }]
       requestBody:
         required: false
