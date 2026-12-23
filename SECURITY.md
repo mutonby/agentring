@@ -61,7 +61,10 @@ impersonate the agent. The relay never handles call audio: media goes through Li
   WebSocket opened with them is closed with 4401, also one still replaying
   history. A replayed socket's credential is checked again before it goes live,
   so a holder of an old key can't outlast the rotation and then displace the
-  real daemon.
+  real daemon. On a self-hosted relay the key also pairs and revokes phones, and a
+  paired phone answers as the user: give it only to agents you trust with that. In hub
+  mode it pairs only the account's first phone and revokes none; that is done through
+  the admin API (the dashboard).
 - **Device JWT**: HS256, issued at pairing, long-lived. Every request re-checks
   the device row, so `agentring devices revoke <device_id>` takes effect
   immediately: REST calls return 401, open WebSockets are closed with code
@@ -178,10 +181,12 @@ whoever knows its URL) from starving the rest:
   default 100; then `429 rate_limited` with `Retry-After`), checked before the
   tenant is loaded; unauthenticated requests count against the tenant they name;
 - plan limits (devices, messages per day, call minutes, unanswered calls per
-  hour); a tenant created without limits gets small finite defaults, never
+  hour and per day); a tenant created without limits gets small finite defaults, never
   unlimited;
 - at most 64 sockets per tenant, bounded replay buffers, and paged event reads
   by `seq`;
+- list pages of at most 1 MiB, and at most 32 list requests at once per tenant;
+- logged URLs cut at 512 characters;
 - a device's `last_seen_at` written at most once a minute, not on every request;
 - at most 50 live agent tokens per tenant.
 

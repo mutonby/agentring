@@ -72,7 +72,7 @@ export function systemRoutes(app: FastifyInstance, ctx: Ctx): void {
   app.get<{ Querystring: { after_seq?: number; limit?: number } }>(
     "/v1/events",
     {
-      preHandler: auth,
+      preHandler: [auth, ctx.listGate],
       schema: {
         querystring: {
           type: "object",

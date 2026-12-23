@@ -75,6 +75,9 @@ export interface paths {
          * @description Needs the API key: a short-lived agent token (`at_…`, hub mode) gets `403`, so it
          *     can't leave behind a credential that outlives it. Rotating the key deletes the
          *     tenant's unused pairing tokens.
+         *
+         *     On a hosted relay (hub mode) the API key only pairs the account's first phone:
+         *     with one already paired it gets `403`, and more are paired from the dashboard.
          */
         post: operations["createPairingToken"];
         delete?: never;
@@ -181,6 +184,8 @@ export interface paths {
          * @description Needs the API key, not a short-lived agent token. If the phone is on the open
          *     call, the call ends and its room closes; if it is only ringing there, it stops
          *     counting, and a call left with no phone is `canceled`.
+         *
+         *     On a hosted relay (hub mode) phones are removed from the dashboard: `403` here.
          */
         delete: operations["revokeDevice"];
         options?: never;
@@ -211,7 +216,8 @@ export interface paths {
          *     `active_call` in `GET /v1/status`, and cannot accept, decline or join it (403).
          *
          *     On a plan with a call-time limit (hub mode), `429 rate_limited` after 20
-         *     unanswered calls in an hour. A self-hosted relay has no such limit.
+         *     unanswered calls in an hour or 160 in a day; a call hung up within 5 seconds of
+         *     being answered counts as unanswered. A self-hosted relay has no such limit.
          */
         post: operations["createCall"];
         delete?: never;
@@ -1040,7 +1046,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description `rate_limited`: too many requests (hub mode: the tenant's request rate), pairing attempts from this address, or unanswered calls on a metered plan. */
+        /** @description `rate_limited`: too many requests (hub mode: the tenant's request rate), more than 32 list requests at once, pairing attempts from this address, or unanswered calls on a metered plan. */
         RateLimited: {
             headers: {
                 /** @description Seconds to wait before retrying (sent by the hub's per-tenant limit). */
@@ -1066,6 +1072,7 @@ export interface components {
         CallId: components["schemas"]["CallId"];
         MsgId: components["schemas"]["MsgId"];
         AfterSeq: number;
+        /** @description At most this many items. A page of messages or events also ends at 1 MiB of JSON, with `has_more: true`: follow `has_more`, not the number of items. */
         Limit: number;
     };
     requestBodies: never;
@@ -1309,6 +1316,7 @@ export interface operations {
     listCalls: {
         parameters: {
             query?: {
+                /** @description At most this many items. A page of messages or events also ends at 1 MiB of JSON, with `has_more: true`: follow `has_more`, not the number of items. */
                 limit?: components["parameters"]["Limit"];
                 /** @description Cursor; return calls with `call_id` lower than this. */
                 before?: components["schemas"]["CallId"];
@@ -1630,6 +1638,7 @@ export interface operations {
                 /** @description Return messages created at or after this time (ms). */
                 since?: components["schemas"]["Timestamp"];
                 from?: components["schemas"]["Party"];
+                /** @description At most this many items. A page of messages or events also ends at 1 MiB of JSON, with `has_more: true`: follow `has_more`, not the number of items. */
                 limit?: components["parameters"]["Limit"];
             };
             header?: never;
@@ -1734,6 +1743,7 @@ export interface operations {
         parameters: {
             query?: {
                 after_seq?: components["parameters"]["AfterSeq"];
+                /** @description At most this many items. A page of messages or events also ends at 1 MiB of JSON, with `has_more: true`: follow `has_more`, not the number of items. */
                 limit?: components["parameters"]["Limit"];
             };
             header?: never;

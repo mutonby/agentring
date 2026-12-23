@@ -17,7 +17,8 @@ import type { Duplex } from "node:stream";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import Fastify, { type FastifyBaseLogger, type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { buildApp, type BuiltApp } from "../app.js";
+import { buildApp, type BuiltApp, logSerializers } from "../app.js";
+import type { Db } from "../db/database.js";
 import { sha256 } from "../auth.js";
 import { type Config, DEFAULT_HUB_RATE_BURST, DEFAULT_HUB_RATE_PER_S, trustedHops } from "../config.js";
 import { ApiError, notFound, unauthorized } from "../errors.js";
@@ -217,6 +218,11 @@ export class Hub {
     }
   }
 
+  /** Tenants in memory now (tests, metrics). */
+  loadedCount(): number {
+    return this.loaded.size;
+  }
+
   /** After a restart, load the tenants with a ringing or active call so their timers run. */
   async resumeOpenCalls(): Promise<void> {
     for (const id of this.registry.ids()) {
@@ -239,16 +245,49 @@ export class Hub {
   }
 
   view(t: Tenant) {
+    return this.viewOf(t.record, t.built.ctx.db);
+  }
+
+  /**
+   * The admin view of a tenant by id, without loading it or counting as use: the control plane
+   * reads every tenant every few minutes, and that must not keep them all in memory. An
+   * unloaded tenant's database is opened just for this read.
+   */
+  async peek(tenantId: string): Promise<ReturnType<Hub["view"]> | undefined> {
+    const loaded = await this.loaded.get(tenantId)?.catch(() => undefined);
+    if (loaded) return this.view(loaded);
+    const record = this.registry.get(tenantId);
+    if (!record) return undefined;
+    const file = join(this.tenantDir(tenantId), "relay.db");
+    if (existsSync(file)) {
+      try {
+        // Not `readOnly`: that leaves empty -wal and -shm files behind.
+        const db = new DatabaseSync(file);
+        try {
+          return this.viewOf(record, db);
+        } finally {
+          db.close();
+        }
+      } catch (err) {
+        // E.g. a database an older version left without a table: loading it brings it up to date.
+        this.log.warn({ err, tenant: tenantId }, "could not read an unloaded tenant; loading it");
+      }
+    }
+    const t = await this.tenant(tenantId);
+    return t && this.view(t);
+  }
+
+  private viewOf(record: TenantRecord, db: Db) {
     return {
-      tenant_id: t.record.tenant_id,
-      base_url: this.baseUrl(t.record.tenant_id),
-      agent_name: t.record.agent_name,
-      limits: t.record.limits,
-      disabled: t.record.disabled,
-      priority: t.record.priority,
-      created_at: t.record.created_at,
-      usage: usage(t.built.ctx.db),
-      voice: getVoice(t.built.ctx.db),
+      tenant_id: record.tenant_id,
+      base_url: this.baseUrl(record.tenant_id),
+      agent_name: record.agent_name,
+      limits: record.limits,
+      disabled: record.disabled,
+      priority: record.priority,
+      created_at: record.created_at,
+      usage: usage(db),
+      voice: getVoice(db),
       ...(offeredVoices(this.cfg) ? { voices: offeredVoices(this.cfg) } : {}),
       ...(offeredVoices(this.cfg) && this.cfg.voiceSampleUrl ? { voice_sample_url: this.cfg.voiceSampleUrl } : {}),
     };
@@ -441,7 +480,7 @@ export async function buildHub(cfg: Config, opts: HubOptions): Promise<{ app: Fa
   const adminFailures = new TokenBuckets(ADMIN_FAIL_PER_S, ADMIN_FAIL_BURST, 10_000);
 
   const app = Fastify({
-    logger: opts.logger ?? true,
+    logger: (opts.logger ?? true) && { serializers: logSerializers },
     trustProxy: trustedHops(cfg),
     bodyLimit: 64 * 1024,
     serverFactory: (handler) => {
@@ -538,9 +577,12 @@ export async function buildHub(cfg: Config, opts: HubOptions): Promise<{ app: Fa
       },
     );
 
-    scope.get<{ Params: { tid: string } }>("/admin/v1/tenants/:tid", { schema: { params: TID_PARAMS } }, async (req) =>
-      hub.view(await mustTenant(req.params.tid)),
-    );
+    // Polled for every tenant: not in the request log, where it would drown everything else.
+    scope.get<{ Params: { tid: string } }>("/admin/v1/tenants/:tid", { schema: { params: TID_PARAMS }, logLevel: "warn" }, async (req) => {
+      const view = await hub.peek(req.params.tid);
+      if (!view) throw notFound("Tenant");
+      return view;
+    });
 
     scope.patch<{
       Params: { tid: string };

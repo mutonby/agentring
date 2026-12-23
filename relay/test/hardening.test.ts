@@ -2,17 +2,18 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
+import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
-import type { FastifyInstance } from "fastify";
-import { buildApp } from "../src/app.js";
+import Fastify, { type FastifyInstance } from "fastify";
+import { buildApp, logSerializers, MAX_LISTS_IN_FLIGHT, MAX_LOGGED_URL } from "../src/app.js";
 import { retentionDays } from "../src/config.js";
 import type { Config } from "../src/config.js";
 import { DatabaseSync } from "node:sqlite";
 import { buildHub, type Hub, MAX_AGENT_TOKENS_PER_TENANT } from "../src/hub/hub.js";
 import { Registry } from "../src/hub/registry.js";
 import { DEFAULT_TENANT_LIMITS } from "../src/quota.js";
-import { TokenBuckets } from "../src/rate-limit.js";
+import { fitPage, MAX_PAGE_BYTES, maxInFlight, TokenBuckets } from "../src/rate-limit.js";
 import { pruneOld } from "../src/retention.js";
 import { CLOSE_UNAUTHORIZED, WsHub } from "../src/routes/ws.js";
 import type { EventLog } from "../src/events.js";
@@ -437,5 +438,112 @@ describe("tenant priority", () => {
     } finally {
       rmSync(d, { recursive: true, force: true });
     }
+  });
+});
+
+describe("list pages", () => {
+  /** Messages (and their events) of the largest size the API takes: every character needs an escape. */
+  async function fill(b: Awaited<ReturnType<typeof setup>>, n: number, text = "\u0001".repeat(4000)) {
+    for (let i = 0; i < n; i++) {
+      const r = await b.app.inject({ method: "POST", url: "/v1/messages", headers: AGENT, payload: { text } });
+      expect(r.statusCode).toBe(201);
+    }
+  }
+
+  it("are cut at MAX_PAGE_BYTES, and has_more leads through everything", async () => {
+    const b = await setup();
+    app = b.app;
+    await fill(b, 100);
+    for (const [path, key, cursor] of [
+      ["/v1/messages", "messages", "after"],
+      ["/v1/events", "events", "after_seq"],
+    ] as const) {
+      let after = "";
+      let seen = 0;
+      let pages = 0;
+      for (;;) {
+        const r = await b.app.inject({ method: "GET", url: `${path}?limit=500${after}`, headers: AGENT });
+        expect(r.statusCode).toBe(200);
+        expect(r.payload.length).toBeLessThan(MAX_PAGE_BYTES + 1024);
+        const page = r.json();
+        seen += page[key].length;
+        pages++;
+        if (!page.has_more) break;
+        after = `&${cursor}=${cursor === "after" ? page.messages.at(-1).msg_id : page.next_after_seq}`;
+      }
+      expect(seen).toBe(100);
+      expect(pages).toBeGreaterThan(1);
+    }
+  });
+
+  it("of 200 plain messages of full length still come whole (what the apps ask for)", async () => {
+    const b = await setup();
+    app = b.app;
+    await fill(b, 200, "x".repeat(4000));
+    const page = (await b.app.inject({ method: "GET", url: "/v1/messages?limit=200", headers: AGENT })).json();
+    expect(page.messages).toHaveLength(200);
+    expect(page.has_more).toBe(false);
+  });
+
+  it("always hold at least one item", () => {
+    expect(fitPage([], 10)).toBe(0);
+    expect(fitPage([50, 1], 10)).toBe(1);
+    expect(fitPage([4, 6, 1], 10)).toBe(2);
+  });
+
+  it("don't add up once they are sent", async () => {
+    const b = await setup();
+    app = b.app;
+    await b.app.listen({ host: "127.0.0.1", port: 0 });
+    const port = (b.app.server.address() as AddressInfo).port;
+    for (const path of ["/v1/messages", "/v1/events", "/v1/calls"]) {
+      for (let i = 0; i < MAX_LISTS_IN_FLIGHT + 5; i++) {
+        const r = await fetch(`http://127.0.0.1:${port}${path}`, { headers: AGENT });
+        await r.arrayBuffer();
+        expect(r.status).toBe(200);
+      }
+    }
+  });
+
+  it("are limited at once; a client that leaves without reading gives its place back", async () => {
+    app = Fastify({ forceCloseConnections: true });
+    // A response that is never finished, like one nobody reads.
+    app.get("/stuck", { preHandler: maxInFlight(2) }, async (_req, reply) => {
+      const body = new PassThrough();
+      body.write("x");
+      return reply.send(body);
+    });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    const port = (app.server.address() as AddressInfo).port;
+    const open = async () => {
+      const abort = new AbortController();
+      const r = await fetch(`http://127.0.0.1:${port}/stuck`, { signal: abort.signal });
+      return { status: r.status, retryAfter: r.headers.get("retry-after"), leave: () => abort.abort() };
+    };
+    const [a, b] = [await open(), await open()];
+    expect([a.status, b.status]).toEqual([200, 200]);
+    const refused = await open();
+    expect([refused.status, refused.retryAfter]).toEqual([429, "1"]);
+    a.leave();
+    await vi.waitFor(async () => {
+      const again = await open();
+      expect(again.status).toBe(200);
+      again.leave();
+    });
+    b.leave();
+  });
+});
+
+describe("request log", () => {
+  it("cuts the URL a client chose, not a normal one", async () => {
+    const lines: Array<{ msg: string; req?: { url: string; method: string } }> = [];
+    const stream = { write: (l: string) => void lines.push(JSON.parse(l)) };
+    const b = await buildApp(testConfig(), { logger: { stream, serializers: logSerializers }, pushProvider: new FakePush() });
+    app = b.app;
+    await app.inject({ method: "GET", url: "/v1/events?after_seq=12&limit=500", headers: AGENT });
+    await app.inject({ method: "GET", url: `/${"a".repeat(15_000)}` });
+    const urls = lines.filter((l) => l.msg === "incoming request").map((l) => l.req!.url);
+    expect(urls[0]).toBe("/v1/events?after_seq=12&limit=500");
+    expect(urls[1]).toHaveLength(MAX_LOGGED_URL);
   });
 });

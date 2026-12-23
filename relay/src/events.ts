@@ -2,6 +2,7 @@ import type { Db } from "./db/database.js";
 import { newId } from "./ids.js";
 import { EPHEMERAL_TYPES, type Event, type EventDraft } from "./protocol.js";
 import type { Principal } from "./auth.js";
+import { fitPage } from "./rate-limit.js";
 
 export type Audience = "all" | "agent" | "devices";
 
@@ -78,8 +79,9 @@ export class EventLog {
   }
 
   /**
-   * A page of persisted events after `afterSeq`. With a principal, events it may
-   * not see are left out (the page may then hold fewer than `limit`).
+   * A page of persisted events after `afterSeq`: up to `limit`, or as many as fit in
+   * MAX_PAGE_BYTES. With a principal, events it may not see are left out (the page may
+   * then hold fewer than `limit`).
    */
   list(
     afterSeq: number,
@@ -89,8 +91,8 @@ export class EventLog {
     const rows = this.db
       .prepare("SELECT seq, body FROM events WHERE seq > ? ORDER BY seq LIMIT ?")
       .all(afterSeq, limit + 1) as Array<{ seq: number; body: string }>;
-    const hasMore = rows.length > limit;
-    const window = rows.slice(0, limit);
+    const window = rows.slice(0, fitPage(rows.slice(0, limit).map((r) => Buffer.byteLength(r.body))));
+    const hasMore = rows.length > window.length;
     const page = window.flatMap((r) => parseEvent(r.body));
     // The cursor follows the rows, not the parsed events, so a bad row can't block it.
     const nextAfterSeq = window.at(-1)?.seq ?? afterSeq;

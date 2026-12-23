@@ -1,4 +1,4 @@
-import type { FastifyBaseLogger, FastifyRequest } from "fastify";
+import type { FastifyBaseLogger, FastifyReply, FastifyRequest } from "fastify";
 import type { Auth, Principal } from "./auth.js";
 import type { Config } from "./config.js";
 import type { Db } from "./db/database.js";
@@ -29,6 +29,10 @@ export interface Ctx {
   limits: () => Limits;
   /** Prefix of LiveKit room names ("" self-hosted, "{tenant_id}." in hub mode: one LiveKit for all tenants). */
   roomPrefix: string;
+  /** A tenant of a hub: the control plane pairs and removes phones, the API key only pairs the first one. */
+  hosted: boolean;
+  /** preHandler of the list endpoints: caps how many pages are held in memory at once. */
+  listGate: (req: FastifyRequest, reply: FastifyReply) => Promise<void>;
 }
 
 declare module "fastify" {

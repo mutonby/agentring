@@ -59,7 +59,7 @@ function count(db: Db, sql: string, ...args: number[]): number {
   return Number((db.prepare(sql).get(...args) as { n: number }).n);
 }
 
-const activeDevices = (db: Db) => count(db, "SELECT COUNT(*) AS n FROM devices WHERE revoked_at IS NULL");
+export const activeDevices = (db: Db) => count(db, "SELECT COUNT(*) AS n FROM devices WHERE revoked_at IS NULL");
 const messagesToday = (db: Db, now: number) =>
   count(db, "SELECT COUNT(*) AS n FROM messages WHERE created_at >= ?", dayStart(now));
 
@@ -93,16 +93,27 @@ export function callMsLeft(db: Db, limits: Limits): number | undefined {
 }
 
 /**
- * Unanswered calls per hour on a plan with a call-time limit. Only answered time counts
- * against that limit, so without this a tenant could ring and cancel for free, and hold
- * shared voice slots while ringing. A self-hosted relay has no limit.
+ * Unanswered calls per hour and per day on a plan with a call-time limit. Only answered time
+ * counts against that limit, so without this a tenant could ring and cancel for free, and hold
+ * shared voice slots while ringing. A call hung up within UNANSWERED_UNDER_MS counts too: it
+ * held the slot while it rang and used up next to no call time. A self-hosted relay has no limit.
  */
 export const UNANSWERED_CALLS_PER_HOUR = 20;
+export const UNANSWERED_CALLS_PER_DAY = 160;
+export const UNANSWERED_UNDER_MS = 5_000;
 
 export function checkCallRate(db: Db, limits: Limits, now = Date.now()): void {
   if (limits.call_seconds_per_month === null) return;
-  const n = count(db, "SELECT COUNT(*) AS n FROM calls WHERE created_at >= ? AND answered_at IS NULL", now - 3_600_000);
-  if (n >= UNANSWERED_CALLS_PER_HOUR) throw new ApiError(429, "rate_limited", "Too many unanswered calls; try again later");
+  const since = (ms: number) =>
+    count(
+      db,
+      "SELECT COUNT(*) AS n FROM calls WHERE created_at >= ? AND (answered_at IS NULL OR ended_at - answered_at < ?)",
+      now - ms,
+      UNANSWERED_UNDER_MS,
+    );
+  if (since(3_600_000) >= UNANSWERED_CALLS_PER_HOUR || since(86_400_000) >= UNANSWERED_CALLS_PER_DAY) {
+    throw new ApiError(429, "rate_limited", "Too many unanswered calls; try again later");
+  }
 }
 
 export function checkCall(db: Db, limits: Limits): void {

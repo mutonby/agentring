@@ -5,6 +5,7 @@ import { notFound } from "../errors.js";
 import { newId, wellFormed } from "../ids.js";
 import type { Message, Party } from "../protocol.js";
 import { checkMessage } from "../quota.js";
+import { fitPage } from "../rate-limit.js";
 
 interface MessageRow {
   msg_id: string;
@@ -98,7 +99,7 @@ export function messageRoutes(app: FastifyInstance, ctx: Ctx): void {
   app.get<{ Querystring: { after?: string; since?: number; from?: Party; limit?: number } }>(
     "/v1/messages",
     {
-      preHandler: auth,
+      preHandler: [auth, ctx.listGate],
       schema: {
         querystring: {
           type: "object",
@@ -132,7 +133,9 @@ export function messageRoutes(app: FastifyInstance, ctx: Ctx): void {
           `SELECT * FROM messages ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY msg_id LIMIT ?`,
         )
         .all(...args, limit + 1) as unknown as MessageRow[];
-      return { messages: rows.slice(0, limit).map(fromRow), has_more: rows.length > limit };
+      const page = rows.slice(0, limit).map(fromRow);
+      const messages = page.slice(0, fitPage(page.map((m) => Buffer.byteLength(JSON.stringify(m)))));
+      return { messages, has_more: rows.length > messages.length };
     },
   );
 
