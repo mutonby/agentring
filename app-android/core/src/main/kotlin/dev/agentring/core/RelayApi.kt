@@ -57,6 +57,14 @@ class RelayApi(
         call<Unit>("POST", "/v1/device/fcm", body(FcmBody.serializer(), FcmBody(token)), null)
     }
 
+    /**
+     * Revokes this phone on the relay, so the agent can no longer ring or message it. 404 on
+     * relays from before `DELETE /v1/device`: there the agent's side revokes it.
+     */
+    fun unpair() {
+        call<Unit>("DELETE", "/v1/device", null, null)
+    }
+
     fun status(): Status = call("GET", "/v1/status", null, Status.serializer())
 
     /**

@@ -404,6 +404,12 @@ class CoreTest {
             api.markRead("msg_9")
             assertEquals("/v1/messages/msg_9/read", server.takeRequest().path)
 
+            server.enqueue(MockResponse().setResponseCode(204))
+            api.unpair()
+            val r5 = server.takeRequest()
+            assertEquals("DELETE /v1/device", "${r5.method} ${r5.path}")
+            assertEquals("Bearer jwt", r5.getHeader("Authorization"))
+
             val ws = api.webSocketRequest(42)
             assertEquals("42", ws.url.queryParameter("after_seq"))
             assertEquals("Bearer jwt", ws.header("Authorization"))

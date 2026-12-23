@@ -71,8 +71,9 @@ object Graph {
         return p
     }
 
-    /** Forgets the pairing locally (the relay keeps it until `agentring devices revoke`). */
+    /** Forgets the pairing and tells the relay, if it can be reached (else it keeps it until `agentring devices revoke`). */
     fun unpair() {
+        api()?.let { appScope.launch(Dispatchers.IO) { runCatching { it.unpair() } } }
         connection.disconnect()
         Notifications.cancelMessages(app)
         pairing.clear()
