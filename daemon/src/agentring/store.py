@@ -108,5 +108,10 @@ class Store:
         args.append(limit)
         return [dict(r) for r in self.db.execute(q, args).fetchall()]
 
+    def last_agent_message(self, *, before: str | None = None) -> str | None:
+        """The msg_id of the last message any agent sent (before that message). Ids sort by time."""
+        return self.db.execute("SELECT MAX(msg_id) FROM messages WHERE sender = 'agent' AND msg_id < ?",
+                               (before or "~",)).fetchone()[0]
+
     def mark_delivered(self, msg_ids: list[str], ts: int) -> None:
         self.db.executemany("UPDATE messages SET delivered_at = ? WHERE msg_id = ?", [(ts, m) for m in msg_ids])

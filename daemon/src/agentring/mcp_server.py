@@ -63,6 +63,9 @@ CONTEXT_MAX = 8000  # what the calling agent tells the voice AI; it goes into th
 TEXT_MAX = 4000  # the relay's limit on a message
 VOICE_MAX = 64
 ID_MAX = 128  # reply_to: a msg_id or call_id
+UNANSWERED_UNDER_S = 5  # a call hung up this soon counts as unanswered, as on the relay
+LOUD_UNANSWERED_PER_HOUR = 3  # from here on, no taking the last shared line (see CallSlots)
+MAX_LAST_SENT = 100  # sessions of one user whose last message is remembered
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -76,7 +79,9 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "get_replies",
         "description": ("The user's new replies (each one is returned once). With wait_s, waits up to that many "
-                        "seconds for a reply if there is none yet."),
+                        "seconds for a reply if there is none yet. A reply with `answers_last_message` false was "
+                        "written before your last message or after another agent's: never take it as a yes to what "
+                        "you last asked."),
         "inputSchema": {"type": "object", "properties": {
             "wait_s": {"type": "integer", "minimum": 0, "maximum": 3600,
                        "description": "Seconds to wait for a reply (default 0: return at once)."},
@@ -109,6 +114,11 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {"type": "object", "properties": {}},
     },
 ]
+
+
+NOT_AN_ANSWER = ("Replies with answers_last_message false do not answer your last message: the user wrote them before "
+                 "it, or after a message from another agent. Read them and act on what they say, but don't take one as "
+                 "permission for what you last asked: if you need a yes, wait for it or ask again.")
 
 
 class ToolError(Exception):
@@ -190,19 +200,26 @@ class _Busy:
 class CallSlots:
     """A cap on concurrent voice calls, shared by every user of one server (each call holds a
     voice AI session and its audio). `reserved` of them only priority users can take (hosted:
-    paid plans), so free accounts can't hold every line. Used from the event loop only."""
+    paid plans), so free accounts can't hold every line. The last of the others is not for users
+    whose recent calls went unanswered (`quiet=False`): a call holds its line while it rings, so
+    ringing phones nobody picks up can't keep everybody else out. Used from the event loop only."""
 
     def __init__(self, limit: int, reserved: int = 0):
         self.limit = max(0, limit)
         self.reserved = min(max(0, reserved), self.limit)
         self.used = 0
 
-    def needs_priority(self) -> bool:
-        """Whether only a priority user could get a slot now."""
-        return self.reserved > 0 and self.used >= self.limit - self.reserved
+    def _shared(self, quiet: bool) -> int:
+        """How many calls may be on before a user without priority is refused."""
+        shared = self.limit - self.reserved
+        return shared if quiet or shared < 2 else shared - 1
 
-    def try_acquire(self, priority: bool = True) -> bool:
-        if self.used >= (self.limit if priority else self.limit - self.reserved):
+    def needs_priority(self, quiet: bool = True) -> bool:
+        """Whether only a priority user could get a slot now."""
+        return self._shared(quiet) <= self.used < self.limit
+
+    def try_acquire(self, priority: bool = True, quiet: bool = True) -> bool:
+        if self.used >= (self.limit if priority else self._shared(quiet)):
             return False
         self.used += 1
         return True
@@ -267,6 +284,11 @@ class AgentringTools:
         # relay connection errors keep their details (URL, network error) to the server's log.
         self.public_relay_url: str | None = None
         self.hide_relay_details = False
+        # Which agent is asking: the HTTP server sets the request's MCP session (None: it has none), over
+        # stdio there is one. And the last message each has sent, to tell whether a reply answers it.
+        self.session: str | None = ""
+        self._last_sent: dict[str, str] = {}
+        self._unanswered: list[float] = []  # when this user's calls of the last hour that nobody answered ended
         self._call_lock = asyncio.Lock()
         self._db = threading.Lock()  # tool calls run concurrently, each in a thread
         self._busy = _Busy()  # worker threads still running (also ones whose request was cancelled)
@@ -293,6 +315,16 @@ class AgentringTools:
     def _record_sent(self, m: dict[str, Any]) -> None:
         with self._db:
             self.store.upsert_message(m["msg_id"], "agent", m["text"], m["created_at"], m.get("reply_to"))
+        self._note_sent(m["msg_id"])
+
+    def _note_sent(self, msg_id: str) -> None:
+        if self.session is None:
+            return
+        with self._db:
+            self._last_sent.pop(self.session, None)
+            self._last_sent[self.session] = msg_id
+            if len(self._last_sent) > MAX_LAST_SENT:
+                del self._last_sent[next(iter(self._last_sent))]
 
     @property
     def busy(self) -> bool:
@@ -319,8 +351,14 @@ class AgentringTools:
             rows = self.store.replies(since=None, undelivered_only=True, limit=100)
             if cancelled is not None and cancelled.is_set():
                 return []  # nobody will get them: leave them for the next get_replies
+            # The message a reply answers: the one it says or, as most apps don't, the last one the user
+            # had got when they wrote it. An agent that has sent none yet reads for whoever was last.
+            last = self._last_sent.get(self.session or "") or self.store.last_agent_message()
+            answers = {r["msg_id"]: last is not None and last == (
+                r["reply_to"] or self.store.last_agent_message(before=r["msg_id"])) for r in rows}
+            now = int(time.time() * 1000)
             if rows:
-                self.store.mark_delivered([r["msg_id"] for r in rows], int(time.time() * 1000))
+                self.store.mark_delivered([r["msg_id"] for r in rows], now)
         for r in rows:
             if r["read_at"] is None:
                 try:
@@ -328,7 +366,9 @@ class AgentringTools:
                 except RelayError:
                     pass  # the read receipt is cosmetic
         return [{"msg_id": r["msg_id"], "text": r["text"], "reply_to": r["reply_to"],
-                 "at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["created_at"] / 1000))} for r in rows]
+                 "at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["created_at"] / 1000)),
+                 "age_s": max(0, (now - r["created_at"]) // 1000), "answers_last_message": answers[r["msg_id"]]}
+                for r in rows]
 
     async def get_replies(self, wait_s: int = 0) -> dict[str, Any]:
         if isinstance(wait_s, bool) or not isinstance(wait_s, (int, float)) or not math.isfinite(wait_s):
@@ -341,6 +381,8 @@ class AgentringTools:
             except asyncio.CancelledError:
                 cancelled.set()  # the thread goes on, but won't mark anything as returned
                 raise
+            if any(not r["answers_last_message"] for r in replies):
+                return {"note": NOT_AN_ANSWER, "replies": replies}
             if replies or time.monotonic() >= deadline:
                 return {"replies": replies}
             await asyncio.sleep(self.poll_s)
@@ -403,14 +445,17 @@ class AgentringTools:
                 raise ToolError(str(e)) from None
         # Fenced as data: they come from another program, which may pass on text it read elsewhere.
         instructions = DEFAULT_INSTRUCTIONS + "\n\n" + call_instructions(reason, context)
+        self._unanswered[:] = [t for t in self._unanswered if t > time.monotonic() - 3600]
+        quiet = len(self._unanswered) < LOUD_UNANSWERED_PER_HOUR
         priority = self.call_priority is None
-        if self.call_slots is not None and not priority and self.call_slots.needs_priority():
+        if self.call_slots is not None and not priority and self.call_slots.needs_priority(quiet):
             priority = await self.call_priority()  # only asked when it matters
         if self._call_lock.locked():
             raise ToolError("already on a call")
-        if self.call_slots is not None and not self.call_slots.try_acquire(priority):
+        if self.call_slots is not None and not self.call_slots.try_acquire(priority, quiet):
             raise ToolError("busy: this server is on as many calls as it allows; try again in a few minutes, "
                             "or use send_message")
+        placed = answered = False
         try:
             async with self._call_lock:
                 built = await build_agent(choice, instructions=instructions, agents=agents,
@@ -422,6 +467,7 @@ class AgentringTools:
                     created = await asyncio.to_thread(self.client.create_call, reason,
                                                       priority="urgent" if urgent else "normal",
                                                       agent_name=agent_name, device_ids=self.device_ids)
+                    placed = True
                     call_id = created["call"]["call_id"]
                     # Only for a call the relay placed: a refused one (quota, rate limit) costs nothing.
                     try:
@@ -434,15 +480,19 @@ class AgentringTools:
                         raise
                     r = await built.agent.run(CallInfo(call_id, reason, device_ids=self.device_ids),
                                               created["join"], relay=client)
+                    answered = r.answered and r.duration_s >= UNANSWERED_UNDER_S
                 finally:
                     await built.aclose()  # agents' late answers are stopped; the user got the gist on the call
         finally:
+            if placed and not answered:
+                self._unanswered.append(time.monotonic())
             if self.call_slots is not None:
                 self.call_slots.release()
         # A targeted call is private to its phones, and a message reaches every paired phone.
         if not r.answered and self.device_ids is None:
             try:  # nobody answered: leave the reason (and context) where the user can reply
                 r.fallback_msg_id = await asyncio.to_thread(missed_call_message, client, r.call_id, reason, context)
+                await asyncio.to_thread(self._note_sent, r.fallback_msg_id)
             except RelayError as e:
                 log.warning("could not send the missed-call message: %s", e)
         out = asdict(r)

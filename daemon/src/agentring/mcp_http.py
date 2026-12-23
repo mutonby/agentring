@@ -1149,6 +1149,7 @@ class McpHttpServer:
             raise HttpError(429, f"too many tool calls at once (limit {self.cfg.max_inflight})", {"retry-after": "5"},
                             rpc=True)
         tools = self.pool.acquire(tenant, key)
+        tools.session = session.sid if session is not None else None
         if self.cfg.hub:
             tools.call_priority = lambda: self.resolver.tenant_priority(tenant.tenant_id)
         if self.cfg.hub and key.startswith("at_"):

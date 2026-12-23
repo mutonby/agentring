@@ -38,7 +38,7 @@ opencode: 30 s, Hermes: 300 s).
 | Tool | What it does |
 |---|---|
 | `send_message(text, reply_to?)` | Sends a message to the phone (a notification you can reply to inline). Returns `msg_id`. |
-| `get_replies(wait_s?)` | Your new replies, each one returned once. `wait_s` waits up to that long for one (max 3600). |
+| `get_replies(wait_s?)` | Your new replies, each one returned once. `wait_s` waits up to that long for one (max 3600). `age_s` says how old each is, and `answers_last_message` is false when you wrote it before the agent's last message or after another agent's: the agent is told not to take it as a yes to what it last asked. |
 | `call(reason, context?, urgent?, caller_name?, voice?)` | The phone rings. When you answer, the voice AI says why it's calling, talks with you, and hangs up when you're done. Returns the transcript, how long the call lasted, why it ended and which tools were used. Blocks until the call ends. `caller_name` is the name the phone shows for this call; `voice` is `male`, `female` or one of the provider's voice names (both default to the server's). Needs the `[voice]` extra and the voice provider's key (`GEMINI_API_KEY` by default; `AGENTRING_VOICE_PROVIDER` picks another, see [voice.md](voice.md#providers)). |
 | `status()` | Whether the relay is reachable and which phones are paired. |
 

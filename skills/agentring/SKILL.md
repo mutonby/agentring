@@ -19,6 +19,8 @@ up, follow [references/setup.md](references/setup.md).
   question with an obvious default. Keep it short; it is read on a lock screen.
 - **`get_replies(wait_s=…)`** after asking something: wait a few minutes
   (`wait_s` 300–900) instead of polling in a loop. Each reply is returned once.
+  Before anything you can't undo, only a yes with `answers_last_message: true` counts:
+  the others were written before your last message or after another agent's.
 - **`call`** only when it is urgent or needs a conversation: production is down,
   a decision blocks you and a message got no answer, or the user asked for a call.
   Set `urgent: true` only for real emergencies (it rings through Do Not Disturb).

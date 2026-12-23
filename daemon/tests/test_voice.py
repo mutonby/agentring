@@ -937,6 +937,44 @@ def test_priority_slots_are_kept_for_priority_users(monkeypatch, tmp_path):
         _mcp_call(monkeypatch, tmp_path / "e", call_slots=slots, call_priority=priority(True))
 
 
+def test_the_last_shared_slot_is_not_for_users_whose_calls_go_unanswered(monkeypatch, tmp_path):
+    """Called through `AgentringTools.call`, with calls nobody answers."""
+    from agentring import mcp_server
+    from agentring.mcp_server import CallSlots, ToolError
+
+    slots = CallSlots(4, reserved=1)
+    clock = [10_000.0]
+    monkeypatch.setattr(mcp_server.time, "monotonic", lambda: clock[0])
+    loud: list[float] = []
+    init = mcp_server.AgentringTools.__init__
+
+    def same_user(self, *a, **kw):  # `_mcp_call` makes new tools each time; the HTTP server keeps a user's
+        init(self, *a, **kw)
+        self._unanswered = loud
+
+    async def pays():
+        return True
+
+    async def free():
+        return False
+
+    monkeypatch.setattr(mcp_server.AgentringTools, "__init__", same_user)
+    for i in range(3):
+        slots.used = 2  # only the last shared slot is left: still theirs
+        assert _mcp_call(monkeypatch, tmp_path / f"a{i}", call_slots=slots, call_priority=free)[0]["answered"] is False
+        assert len(loud) == i + 1 and slots.used == 2
+    with pytest.raises(ToolError, match="^busy"):
+        _mcp_call(monkeypatch, tmp_path / "b", call_slots=slots, call_priority=free)
+    _mcp_call(monkeypatch, tmp_path / "c", call_slots=slots, call_priority=pays)
+    _mcp_call(monkeypatch, tmp_path / "d", call_slots=slots)  # self-hosted: no such distinction
+    slots.used = 1  # with lines to spare nobody is refused
+    _mcp_call(monkeypatch, tmp_path / "e", call_slots=slots, call_priority=free)
+    clock[0] += 3601
+    slots.used = 2
+    _mcp_call(monkeypatch, tmp_path / "f", call_slots=slots, call_priority=free)
+    assert len(loud) == 1  # the old ones are forgotten
+
+
 def test_call_slots():
     from agentring.mcp_server import CallSlots
 
@@ -944,3 +982,4 @@ def test_call_slots():
     assert s.try_acquire(False) and s.try_acquire(False) and not s.try_acquire(False)
     assert s.needs_priority() and s.try_acquire(True) and not s.try_acquire(True)
     assert CallSlots(1, reserved=5).reserved == 1 and not CallSlots(0, 0).needs_priority()
+    assert CallSlots(1).try_acquire(False, quiet=False)  # the only slot there is stays everyone's
