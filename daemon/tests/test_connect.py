@@ -241,6 +241,7 @@ def test_cli_says_what_the_agent_may_do_on_a_call(homes: Path, monkeypatch: pyte
     r = CliRunner().invoke(app, ["connect", "hermes"])
     assert r.exit_code == 0, r.output
     assert "anything it can do on this computer" in r.output and "Hermes 1.0 or later" in r.output
+    assert "--no-consult" not in r.output  # it doesn't take out one already added
     # Nothing to say when it can't be consulted from a call.
     r = CliRunner().invoke(app, ["connect", "hermes", "--no-consult"])
     assert r.exit_code == 0 and "on a call" not in r.output

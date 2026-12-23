@@ -893,7 +893,7 @@ def connect(
                   "Use Hermes 1.0 or later: older versions approve every command in this mode.")
         typer.echo("\nNote: on a call, the voice AI can ask it to do anything it can do on this computer. "
                    f"{limits}\nTo limit it, see docs/agents.md; to take it out of calls, delete it from "
-                   "agents.yaml (or connect with --no-consult).")
+                   "agents.yaml.")
 
 
 def main() -> None:

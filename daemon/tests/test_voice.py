@@ -772,6 +772,8 @@ def test_a_clear_yes():
     for text in ("Yes.", "yeah go ahead", "Sure!", "OK", "Okay, do it.", "Yes, no problem.", "No problem.", "Yes please, why not?",
                  "Sí.", "Si.", "si, si", "sí hazlo", "Vale, adelante.", "Pues sí.", "Eh... vale.", "Dale", "Claro.", "Claro que sí", "De acuerdo",
                  "Sí, no hay problema.", "Venga, sí.", "Sí, por favor.", "Sí, hazlo ahora mismo.", "Vale, perfecto, gracias.",
+                 "Sí, lo confirmo.", "Te lo confirmo.", "Sí, puedes.", "Sí, eso.", "Sí, pregúntale.", "Vale, pregúntaselo.", "Sí, envíaselo.",
+                 "Yes, I do.", "I do.", "Yes, I want that.", "Yes, ask it.",
                  "Yes, that's correct, thank you.", "Go ahead and do it.", "OK then.", "Yes, both of them.", "<noise> Yes. [laughs]",
                  "Ja, doe het nu.", "Ja, gör det nu.", "Oui, mais oui.", "Oui, s'il te plaît.", "Sì, grazie.", "Ja, danke.", "Tak, proszę.",
                  "Да, пожалуйста.", "Evet, lütfen.", "好的，谢谢。", "可以的", "はい、やってください。", "네, 부탁드립니다.",
@@ -791,6 +793,9 @@ def test_a_clear_yes():
                  "o texto da mensagem", "este ano", "okay?", "What would it do?", "はい?", "不可以", "Sí.\n¿Cuándo estará?",
                  # A yes with anything else: put off, turned down or a question.
                  "Vale, para.", "Vale, olvídate.", "Sí, un momento.", "Vale, lo dejamos.", "Hazlo mañana.", "Vale, luego.", "Vale, ¿qué vas a borrar?",
+                 "Vale, ahora mismo te lo confirmo.", "Vale, luego te lo confirmo.", "Vale, te lo confirmo ahora mismo.", "Te lo confirmo mañana.",
+                 "Sí, puedes esperar.", "Vale, si eso.", "Vale, eso después.", "Vale, para eso.", "Sí, pregúntale a Juan.", "Pregúntale.", "Eso.",
+                 "Puedes.", "Yes, ask it first.", "OK, ask it what it will delete.", "I want that changed.", "OK, I don't.",
                  "Está bien así, gracias.", "OK, forget it.", "OK, hang on.", "OK, nevermind.", "Okay, one second.", "Okay, skip it.", "Do it later.",
                  "That's okay, thanks.", "OK, I'll do it myself.", "OK, let me think.", "Before I say yes, tell me what it costs.",
                  "D'accord, laisse tomber.", "Ok, vergiss es.", "Ok, laat maar.", "Да, потом.", "好的，明天吧", "はい、ちょっと", "네, 나중에"):

@@ -42,10 +42,10 @@ không vấn đề gì, sige, walang problema, ndiyo, hamna shida,
 # Too often something else in a longer sentence ("si" is also "if", "da" also "from the"), so with
 # any other word around they are not even half a yes: "no, that's not right" stays a no.
 YES_ALONE = """
-ya, sure, right, fine, good, great, perfect, exactly, absolutely, definitely, correct, affirmative, confirm, i confirm, confirmed,
+ya, sure, right, fine, good, great, perfect, exactly, absolutely, definitely, correct, affirmative, confirm, i confirm, confirmed, i do,
 proceed, go, go on, do that, you can, you may, aye, mhm, mm hmm, si, claro, muy bien, buena idea, molt bé,
 vale, venga, dale, órale, ándale, bien, bueno, sale, tira, procede, listo, correcto, exacto,
-perfecto, confirmo, confirmado, afirmativo, bai, isso, muito bem, beleza, pode, perfeito, tá, vai, manda, certainement, tout à fait, parfait,
+perfecto, confirmo, lo confirmo, te lo confirmo, confirmado, afirmativo, bai, isso, muito bem, beleza, pode, perfeito, tá, vai, manda, certainement, tout à fait, parfait,
 exactement, je confirme, bon, certo, procedi, perfetto, esatto, confermo, ja, jo, jep, jup, japp, jepp, klar, alles klar, genau,
 gerne, gern, natürlich, mach, passt, gut, prima, goed, zeker, natuurlijk, visst, absolut, självklart, selvfølgelig, fint,
 joo, juu, selvä, hyvä, tak, jasne, pewnie, dobrze, dobra, oczywiście, potwierdzam, ano, áno, jasně, dobře, dobre, naravno,
@@ -56,6 +56,7 @@ može, da, sigur, desigur, bine, persze, jó, olur, tabii, tabi, elbette, βέβ
 # Said with a yes, they change nothing. No word that can put it off or turn it down goes here.
 FILLER = """
 oh, ah, eh, um, uh, hmm, mm, well, please, thanks, thank you, thank you very much, now, right now, right away, then, both, both of them,
+i want that, ask it, eso, puedes, pregúntale, pregúntaselo, envíaselo,
 pues, por favor, gracias, muchas gracias, ahora mismo, las dos, los dos, ambas, ambos, si us plau, sisplau, gràcies, mesedez, eskerrik asko,
 bitte, danke, danke schön, bitte schön, beide, s il te plaît, s il vous plaît, merci, merci beaucoup, les deux, grazie, grazie mille,
 per favore, per piacere, tutti e due, obrigado, obrigada, as duas, os dois, alsjeblieft, alstublieft, graag, dank je, dank u, bedankt, tack,
@@ -71,7 +72,7 @@ NO = """
 no, nope, nah, not, never, don t, dont, won t, can t, cannot, shouldn t, didn t, isn t, stop, wait, hold on, cancel, but, negative,
 forget, nevermind, hang on, one second, one sec, one moment, leave it, drop it, skip, abort,
 nunca, jamás, ni, tampoco, espera, espere, espérate, cancela, déjalo, olvídalo, olvídate, olvida, lo dejamos, un momento, un segundo,
-pero, da igual, ez, não, nao, nem, mas, deixa, esquece, esqueça, um momento, non, ne, n, pas, jamais, attends, attendez, arrête, annule,
+pero, da igual, si eso, ahora mismo te lo confirmo, ahora mismo lo confirmo, lo confirmo ahora mismo, ez, não, nao, nem, mas, deixa, esquece, esqueça, um momento, non, ne, n, pas, jamais, attends, attendez, arrête, annule,
 laisse, oublie, un instant, mais, mai, aspetta, annulla, lascia, un attimo, però,
 nein, nee, nicht, kein, keine, nie, niemals, warte, stopp, vergiss, lass, aber, niet, geen, nooit, wacht, laat, vergeet, maar,
 nej, nei, inte, ikke, aldrig, aldri, vänta, vent, ei, älä, odota, czekaj, ale, nemoj, čekaj, počkej, nu, stai,
