@@ -158,6 +158,32 @@ def test_run_ws_survives_a_lone_surrogate():
     assert [r["text"] for r in s.replies()] == ["half \ufffd", "next"] and s.last_seq == 2
 
 
+def test_run_ws_reconnects_after_a_connection_dropped_in_the_handshake():
+    attempts = 0
+
+    def drop_the_first(connection, _request):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            connection.transport.abort()
+
+    async def handler(ws):
+        await ws.send(_msg(1, "hi"))
+        await ws.wait_closed()
+
+    async def run():
+        server = await websockets.serve(handler, "127.0.0.1", 0, process_request=drop_the_first)
+        port = server.sockets[0].getsockname()[1]
+        store, stop = Store(":memory:"), asyncio.Event()
+        with RelayClient(f"http://127.0.0.1:{port}", "ak_x") as client:
+            await asyncio.wait_for(run_ws(client, "ak_x", store, lambda _e: stop.set(), stop=stop), 10)
+        server.close()
+        return store
+
+    s = asyncio.run(run())
+    assert attempts == 2 and [r["text"] for r in s.replies()] == ["hi"]
+
+
 # ------------------------------------------------------------------ the mirror is private
 
 

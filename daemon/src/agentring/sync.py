@@ -12,7 +12,7 @@ from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 import websockets
-from websockets.exceptions import ConnectionClosed, InvalidStatus
+from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
 
 from . import __version__
 from .relay_client import RelayClient
@@ -121,7 +121,9 @@ async def run_ws(
             if code == CLOSE_UNAUTHORIZED:
                 raise FatalSyncError("relay rejected the API key") from e
             log.warning("connection closed (%s); reconnecting", code)
-        except (OSError, asyncio.TimeoutError) as e:
+        except (OSError, asyncio.TimeoutError, InvalidHandshake, EOFError) as e:
+            # InvalidHandshake: the connection was accepted and then dropped before the relay answered,
+            # e.g. by a tunnel or a published port while it restarts (EOFError in websockets < 14.2).
             log.warning("cannot reach relay: %s", e)
         if stop.is_set():
             return
