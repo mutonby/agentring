@@ -409,7 +409,8 @@ class AgentringTools:
             from .voice import CallInfo
             from .voice.agents import AgentsConfigError, load_agents
             from .voice.quick import (DEFAULT_INSTRUCTIONS, FENCED_ANSWERED, build_agent, call_instructions,
-                                      missed_call_message)
+                                      dropped_call_message, missed_call_message)
+            from .voice.session import DROPPED_END_REASONS
         except ImportError:
             raise ToolError("voice support is not installed: install agentring with the [voice] extra") from None
         from .voice.providers import VoiceConfigError, pick_voice, resolve_voice
@@ -491,12 +492,15 @@ class AgentringTools:
             if self.call_slots is not None:
                 self.call_slots.release()
         # A targeted call is private to its phones, and a message reaches every paired phone.
-        if not r.answered and self.device_ids is None:
-            try:  # nobody answered: leave the reason (and context) where the user can reply
-                r.fallback_msg_id = await asyncio.to_thread(missed_call_message, client, r.call_id, reason, context)
+        dropped = r.answered and r.end_reason in DROPPED_END_REASONS
+        if self.device_ids is None and (not r.answered or dropped):
+            try:  # nobody answered, or the model's connection died: leave the reason (and context)
+                # where the user can reply
+                send = dropped_call_message if dropped else missed_call_message
+                r.fallback_msg_id = await asyncio.to_thread(send, client, r.call_id, reason, context)
                 await asyncio.to_thread(self._note_sent, r.fallback_msg_id)
             except RelayError as e:
-                log.warning("could not send the missed-call message: %s", e)
+                log.warning("could not send the %s message: %s", "dropped-call" if dropped else "missed-call", e)
         out = asdict(r)
         if r.answered and r.end_reason != "end_call":
             note = await self.quota_cutoff_note(r.call_id, client)
@@ -734,21 +738,45 @@ class NotConfiguredTools:
         pass
 
 
+def _guard_stdio_fd1() -> int | None:
+    """Keeps native-library writes off the stdio MCP channel.
+
+    LiveKit's FFI writes straight to fd 1 (it prints "Nvidia Decoder is supported." when it
+    initializes its video decoder), and a stray line in the middle of the JSON-RPC stream is
+    fatal to an MCP client. The protocol gets a duplicate of the original stdout; fd 1 is
+    pointed at stderr, where the client's logs absorb the noise. Returns the fd to write the
+    protocol to, or None when the descriptors are not there to redirect."""
+    try:
+        proto = os.dup(1)
+        os.dup2(2, 1)
+        return proto
+    except OSError:
+        return None
+
+
 def run_stdio(settings: Settings | None, *, agent_name: str | None = None, device_ids: list[str] | None = None,
               not_configured: str = "") -> None:
     """`settings` None: serve with `NotConfiguredTools(not_configured)`."""
+    proto = _guard_stdio_fd1()  # before anything can load the native libraries (the voice tools do)
+
     async def main() -> None:
         tools: Any = (AgentringTools.from_settings(settings, agent_name=agent_name, device_ids=device_ids)
                       if settings is not None else NotConfiguredTools(not_configured))
-        out = sys.stdout
 
         def write(line: str) -> None:
-            out.write(line + "\n")
-            out.flush()
+            if proto is None:
+                sys.stdout.write(line + "\n")
+                sys.stdout.flush()
+            else:
+                os.write(proto, (line + "\n").encode())
 
         try:
             await McpServer(tools, write).serve(lambda: asyncio.to_thread(sys.stdin.readline))
         finally:
             tools.close()
 
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    finally:
+        if proto is not None:
+            os.close(proto)
