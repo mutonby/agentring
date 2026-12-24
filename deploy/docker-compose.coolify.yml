@@ -84,7 +84,10 @@ services:
     networks:
       agentring:
         aliases: [agentring-livekit]
+      # Never leave this one empty: Coolify drops a network written as "coolify:" with no value,
+      # and then Traefik cannot reach LiveKit (calls ring but have no audio).
       coolify:
+        aliases: [agentring-rtc]
     labels:
       - traefik.enable=true
       - traefik.docker.network=coolify
