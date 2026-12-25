@@ -131,7 +131,7 @@ Local real-phone test: `scripts/device-test.sh [apk]` or `--instrumented`.
   `cimg/android` Docker image); it does not persist across sessions.
 - Docker builds inside the cloud sandbox can't reach npm; the compose stack is
   verified by the `deploy-smoke` CI job instead.
-- `ubuntu-latest` runners need disk freed for the emulator (already in the workflow).
+- The emulator needs about 10 GB of disk; the workflow frees some when a runner is short of it.
 - Local M2 testing (see `build-local/`, git-excluded): relay on :8080, LiveKit in
   Docker (`livekit/livekit-server:v1.14.1`, `node_ip` = the Mac's LAN IP, UDP
   50000-50200) because the macOS firewall blocks the Homebrew `livekit-server`

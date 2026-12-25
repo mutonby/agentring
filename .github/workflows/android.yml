@@ -61,11 +61,16 @@ jobs:
             nohup node --disable-warning=ExperimentalWarning dist/main.js > "$RUNNER_TEMP/relay.log" 2>&1 &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8080/healthz && break; sleep 1; done
 
-      - name: Free disk space for the emulator
+      # The emulator needs about 10 GB. Runners have far more than that free since their disks
+      # grew, and deleting the preinstalled tools takes 20-55 s, so it is only the fallback.
+      - name: Free disk space for the emulator, if short
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift \
-            /usr/local/lib/android/sdk/ndk /opt/hostedtoolcache/CodeQL /usr/local/share/boost
           df -h /
+          if [ "$(df --output=avail -BG / | tail -n1 | tr -dc 0-9)" -lt 25 ]; then
+            sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift \
+              /usr/local/lib/android/sdk/ndk /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+            df -h /
+          fi
 
       - name: Enable KVM
         run: |
