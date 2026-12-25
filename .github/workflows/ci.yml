@@ -1,8 +1,15 @@
 name: CI
 
+# Branches are tested by their pull request; to test one without it: gh workflow run ci.yml --ref <branch>.
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 # Actions are pinned by commit SHA (comment = release tag); bump them deliberately.
 permissions:
