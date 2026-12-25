@@ -685,6 +685,7 @@ def test_open_requests_per_tenant_are_capped_and_released(relay: str, start):
     c = Client(s.url)
     assert c.post(ping(1)).status_code == 200  # one at a time is fine, on and on
     assert c.post(ping(2)).status_code == 200
+    assert until(lambda: not s.server.tenant_conns)  # its slot is freed just after the answer
     w = post_raw(s.url, wait_replies(3), accept=ACCEPT)
     assert until(lambda: s.server.tenant_conns)
     r = c.post(ping(4))
@@ -692,6 +693,8 @@ def test_open_requests_per_tenant_are_capped_and_released(relay: str, start):
     w.close()
     assert until(lambda: not s.server.tenant_conns)
     assert c.post(ping(5)).status_code == 200
+    # The hung-up request's thread is out of the store before the server closes it.
+    assert until(lambda: not any(e.tools.busy for e in s.server.pool._open.values()))
 
 
 def big_catalog(monkeypatch, size: int) -> None:
