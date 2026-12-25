@@ -60,6 +60,9 @@ def max_call_s() -> float | None:
 
 
 MISSED_CALL = "Missed call: {reason}"
+# The call connected but the voice AI's bridge to it died (see session.DROPPED_END_REASONS):
+# the user answered and got nowhere. Same shape as MISSED_CALL — a message they can answer.
+DROPPED_CALL = "The voice AI lost its connection during this call, so the call ended. It was calling about: {reason}"
 NO_USER_YET = ("Not run: the user has not said anything on this call yet. Tell them what you would like to do and ask; "
                "call it again once they have answered.")
 
@@ -115,7 +118,17 @@ def confirm_first(session: CallSession, call: ToolCall) -> str | None:
 
 def missed_call_message(relay, call_id: str, reason: str, details: str | None = None) -> str:
     """M4 fallback: what the call was about, as a message the user can answer. Returns msg_id."""
-    text = MISSED_CALL.format(reason=reason) + (f"\n\n{details}" if details else "")
+    return _call_message(relay, call_id, MISSED_CALL, reason, details)
+
+
+def dropped_call_message(relay, call_id: str, reason: str, details: str | None = None) -> str:
+    """The same fallback for a call that was answered but ended because the model's connection
+    died: the user is left with the reason as a message, same as a missed call."""
+    return _call_message(relay, call_id, DROPPED_CALL, reason, details)
+
+
+def _call_message(relay, call_id: str, template: str, reason: str, details: str | None) -> str:
+    text = template.format(reason=reason) + (f"\n\n{details}" if details else "")
     return relay.post_message(text[:4000], reply_to=call_id)["msg_id"]
 
 
