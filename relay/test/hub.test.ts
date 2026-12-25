@@ -220,7 +220,8 @@ describe("hub mode", () => {
     expect(ended.json.end_reason).toBe("quota");
     expect(ended.json.time_left_ms).toBeUndefined();
     const t = await app.inject({ method: "GET", url: `/admin/v1/tenants/${a.tid}`, headers: ADMIN });
-    expect(t.json().usage.call_seconds).toBeGreaterThanOrEqual(2);
+    // Whole seconds, rounded down: the timer may cut the call at 1,999 ms.
+    expect(t.json().usage.call_seconds).toBeGreaterThanOrEqual(1);
     expect(t.json().usage.calls).toBe(1);
   });
 
