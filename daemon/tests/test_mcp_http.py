@@ -941,6 +941,17 @@ def test_sweep_deletes_only_what_the_hub_says_is_gone_and_stops_at_an_error(tmp_
     assert (srv.pool.dir / "not a tenant.db").exists() and (srv.pool.dir / "notes.txt").exists()
 
 
+def test_the_store_is_not_closed_while_a_thread_reads_it(tmp_path: Path):
+    tools = AgentringTools(RelayClient("http://127.0.0.1:1", API_KEY), Store(tmp_path / "t.db"))
+    with tools._db:  # as the thread of a cancelled request does
+        closing = threading.Thread(target=tools.close)
+        closing.start()
+        closing.join(0.2)
+        assert closing.is_alive() and tools.store.last_seq == 0
+    closing.join(5)
+    assert not closing.is_alive()
+
+
 def test_reap_closes_the_pooled_store_first_and_waits_for_requests(tmp_path: Path):
     srv = hub_server(tmp_path, lambda req: not_found())
     tenant = Tenant("tnt_A", "http://127.0.0.1:9/t/tnt_A")
