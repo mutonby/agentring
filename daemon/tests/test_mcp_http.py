@@ -685,6 +685,7 @@ def test_open_requests_per_tenant_are_capped_and_released(relay: str, start):
     c = Client(s.url)
     assert c.post(ping(1)).status_code == 200  # one at a time is fine, on and on
     assert c.post(ping(2)).status_code == 200
+    assert until(lambda: not s.server.tenant_conns)  # ping(2) let go, so the next one counted is the waiting request
     w = post_raw(s.url, wait_replies(3), accept=ACCEPT)
     assert until(lambda: s.server.tenant_conns)
     r = c.post(ping(4))
