@@ -1,7 +1,9 @@
 name: Android
 
+# Branches are tested by their pull request; to test one without it: gh workflow run android.yml --ref <branch>.
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
