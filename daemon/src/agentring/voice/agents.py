@@ -12,7 +12,9 @@
 
 A command agent is run as an argv list, never through a shell: the task comes from a
 voice model and is only ever one argument ("{task}" in `command`, or stdin if no
-argument has it), and it is never read as an option (see `CommandAgent.argv`). Agents are slow, so `consult_agent` waits a little and otherwise lets
+argument has it), and it is never read as an option (see `CommandAgent.argv`).
+"{task:N}" fills a truncated task — its first N chars, "…" appended when longer —
+for short fields like a session title. Agents are slow, so `consult_agent` waits a little and otherwise lets
 the call go on; the answer is given to the model when it arrives, or sent to the phone
 as a message if the call is already over.
 """
@@ -37,8 +39,14 @@ log = logging.getLogger("agentring.voice.agents")
 MAX_MESSAGE_CHARS = 4000  # the relay rejects longer messages (POST /v1/messages)
 
 TASK = "{task}"
+TASK_TRUNC = re.compile(r"\{task:(\d+)\}")  # {task:80}: the task, truncated to 80 chars
 TASK_PREFIX = "Task: "  # keeps a task that starts with "-" from being parsed as an option
 _NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _truncated(text: str, limit: int) -> str:
+    """The task for a {task:N} placeholder: at most N chars, "…" appended when truncated."""
+    return text if len(text) <= limit else text[: max(limit, 0)] + "…"
 
 
 class AgentsConfigError(Exception):
@@ -59,14 +67,16 @@ class CommandAgent:
 
         The task comes from a voice model, so it must not become an option of the agent's CLI:
         as a whole argument with no `--` before it, a task starting with "-" gets TASK_PREFIX.
-        After `--`, or inside a longer argument, it is left as it is."""
-        if not any(TASK in a for a in self.command):
+        After `--`, or inside a longer argument, it is left as it is. `{task:N}` fills the task
+        truncated to N chars ("…" appended when longer) — for titles and other short fields."""
+        if not any(TASK in a or TASK_TRUNC.search(a) for a in self.command):
             return list(self.command), task.encode()
         out: list[str] = []
         options_ended = False
         for a in self.command:
-            bare = a == TASK and not options_ended and task.startswith("-")
-            out.append(TASK_PREFIX + task if bare else a.replace(TASK, task))
+            filled = TASK_TRUNC.sub(lambda m: _truncated(task, int(m.group(1))), a).replace(TASK, task)
+            bare = (a == TASK or TASK_TRUNC.fullmatch(a)) and not options_ended and task.startswith("-")
+            out.append(TASK_PREFIX + filled if bare else filled)
             options_ended = options_ended or a == "--"
         return out, None
 

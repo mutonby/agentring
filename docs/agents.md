@@ -168,6 +168,10 @@ mcp:                         # MCP servers over Streamable HTTP; their tools go 
   replaced inside the argument that contains it, and if no argument has it, the
   task goes to stdin. The agent's stdout is the answer. A non-zero exit is an
   error, with the end of stderr.
+- **`{task:N}` embeds a truncated task** — its first N chars, `…` appended when
+  longer — for short fields like a session title, while the full task still goes
+  where you put `{task}`:
+  `command: [opencode, run, --title, "📞 agent: {task:80}", "{task}"]`.
 - The task is never read as an option. As a whole argument with no `--` before it, a
   task that starts with `-` is passed as `Task: -…`, so `[claude, -p, "{task}"]` is safe.
   You still choose what the agent sees: put `--` before `{task}`, or text before it in
