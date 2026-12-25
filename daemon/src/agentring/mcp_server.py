@@ -304,7 +304,11 @@ class AgentringTools:
 
     def close(self) -> None:
         self.client.close()
-        self.store.close()
+        self.close_store()
+
+    def close_store(self) -> None:
+        with self._db:  # a cancelled request's thread may still read it: closing it then crashes Python
+            self.store.close()
 
     async def send_message(self, text: str, reply_to: str | None = None) -> dict[str, Any]:
         check_text("text", text, TEXT_MAX, required=True)

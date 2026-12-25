@@ -561,7 +561,7 @@ class TenantPool:
     def _close(self, e: _Open) -> None:
         for c in [*e.retired, *e.clients.values()]:
             c.close()
-        e.tools.store.close()
+        e.tools.close_store()
 
     def close_all(self) -> None:
         for e in self._open.values():

@@ -53,6 +53,8 @@ jobs:
           sed -i 's/^AGENTRING_DOMAIN=.*/AGENTRING_DOMAIN=localhost/' .env
           # Skip STUN discovery: the runner's public IP doesn't matter here.
           sed -i 's/^LIVEKIT_NODE_IP=.*/LIVEKIT_NODE_IP=127.0.0.1/' .env
+          # Some GitHub runners have their own proxy on 127.0.0.2:443, and then 0.0.0.0:443 cannot be taken.
+          sed -i 's/"80:80"/"127.0.0.1:80:80"/; s/"443:443"/"127.0.0.1:443:443"/' docker-compose.yml
           docker compose up -d --build
       - name: Relay answers over HTTPS and generated an API key
         working-directory: deploy
