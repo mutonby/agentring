@@ -53,7 +53,8 @@ jobs:
           sed -i 's/^AGENTRING_DOMAIN=.*/AGENTRING_DOMAIN=localhost/' .env
           # Skip STUN discovery: the runner's public IP doesn't matter here.
           sed -i 's/^LIVEKIT_NODE_IP=.*/LIVEKIT_NODE_IP=127.0.0.1/' .env
-          docker compose up -d --build
+          # Now and then a GitHub runner already has port 443 taken: show by whom and try once more.
+          docker compose up -d --build || { sudo ss -tanp '( sport = :443 or sport = :80 )'; sleep 10; docker compose up -d; }
       - name: Relay answers over HTTPS and generated an API key
         working-directory: deploy
         run: |

@@ -61,7 +61,8 @@ async function createTenant(limits: Record<string, number | null> = UNLIMITED_BO
 /** Fills a tenant's event log with ~12 MB (more than the loopback socket buffers), so a client that doesn't read stalls the replay. */
 async function bigLog(tid: string) {
   const t = (await hub.tenant(tid))!;
-  for (let i = 0; i < 3000; i++) t.built.ctx.events.emit({ type: "msg.new", msg_id: `msg_${i}`, from: "agent", text: "x".repeat(4000) });
+  // Each event is a disk write: few and big, or a slow disk runs past the test's time limit.
+  for (let i = 0; i < 300; i++) t.built.ctx.events.emit({ type: "msg.new", msg_id: `msg_${i}`, from: "agent", text: "x".repeat(40_000) });
   return t;
 }
 
