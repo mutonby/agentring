@@ -32,7 +32,7 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - name: Daemon (unit + end-to-end against the relay build)
         working-directory: daemon
-        run: uv run --extra voice pytest -q
+        run: uv run --extra voice pytest -q -n 4  # one worker per vCPU of the runner
 
   deploy-smoke:
     name: docker compose smoke test (Caddy TLS + relay + LiveKit + daemon)
@@ -46,6 +46,13 @@ jobs:
           docker compose -f docker-compose.local.yml --env-file .env.local.example config -q
           AGENTRING_DOMAIN=relay.example.com LIVEKIT_NODE_IP=203.0.113.1 LIVEKIT_API_KEY=lk_x \
             docker compose -f docker-compose.proxy.yml config -q
+      # Only the last check needs it, so it builds while the rest starts and is tested.
+      - name: Build the daemon image
+        id: daemon-image
+        background: true
+        working-directory: deploy
+        env: {AGENTRING_DOMAIN: localhost}
+        run: docker compose build daemon
       - name: Build and start
         working-directory: deploy
         run: |
@@ -105,6 +112,8 @@ jobs:
           ids=$(grep '"url":"/v1/livekit/webhook"' "$RUNNER_TEMP/relay-webhook.log" | grep -o '"reqId":"[^"]*"' | sort -u)
           test -n "$ids"
           for id in $ids; do grep -F "$id" "$RUNNER_TEMP/relay-webhook.log" | grep -q '"statusCode":200'; done
+      - name: Wait for the daemon image
+        wait: daemon-image
       - name: Optional daemon profile connects to the relay
         working-directory: deploy
         run: |

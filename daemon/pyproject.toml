@@ -41,7 +41,7 @@ voice = ["livekit>=1.1.20,<1.3"]
 agentring = "agentring.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "pytest-xdist>=3.8"]
 
 [build-system]
 requires = ["hatchling"]
