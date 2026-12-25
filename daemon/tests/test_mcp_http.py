@@ -685,6 +685,7 @@ def test_open_requests_per_tenant_are_capped_and_released(relay: str, start):
     c = Client(s.url)
     assert c.post(ping(1)).status_code == 200  # one at a time is fine, on and on
     assert c.post(ping(2)).status_code == 200
+    assert until(lambda: not s.server.tenant_conns)  # ping(2) let go, so the next one counted is the waiting request
     w = post_raw(s.url, wait_replies(3), accept=ACCEPT)
     assert until(lambda: s.server.tenant_conns)
     r = c.post(ping(4))
@@ -938,6 +939,17 @@ def test_sweep_deletes_only_what_the_hub_says_is_gone_and_stops_at_an_error(tmp_
     assert dbs["tnt_C"].exists()
     assert dbs["tnt_D"].exists()  # the 500 ended this sweep, D waits for the next
     assert (srv.pool.dir / "not a tenant.db").exists() and (srv.pool.dir / "notes.txt").exists()
+
+
+def test_the_store_is_not_closed_while_a_thread_reads_it(tmp_path: Path):
+    tools = AgentringTools(RelayClient("http://127.0.0.1:1", API_KEY), Store(tmp_path / "t.db"))
+    with tools._db:  # as the thread of a cancelled request does
+        closing = threading.Thread(target=tools.close)
+        closing.start()
+        closing.join(0.2)
+        assert closing.is_alive() and tools.store.last_seq == 0
+    closing.join(5)
+    assert not closing.is_alive()
 
 
 def test_reap_closes_the_pooled_store_first_and_waits_for_requests(tmp_path: Path):
