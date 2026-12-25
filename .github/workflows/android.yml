@@ -13,6 +13,9 @@ concurrency:
 
 env:
   CI_API_KEY: ak_ci_test_key
+  # gradle.properties, plus C1 only: the JVMs live for minutes, too short for the optimising
+  # compiler to pay for itself. The Kotlin daemon inherits these arguments.
+  GRADLE_OPTS: -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8 -XX:TieredStopAtLevel=1"
 
 # Actions are pinned by commit SHA (comment = release tag); bump them deliberately.
 permissions:
