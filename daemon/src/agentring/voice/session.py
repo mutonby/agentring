@@ -34,6 +34,15 @@ log = logging.getLogger("agentring.voice")
 
 TERMINAL_STATES = {"missed", "declined", "ended", "canceled"}
 END_CALL = "end_call"
+# How long the model may take to answer what we sent it (the greeting, a note, a tool's result,
+# or the user's speech) before the call counts as stalled. A websocket that stalls — a dead
+# network path, a provider outage — never raises: it just goes quiet, and the call would run to
+# its maximum length with the user on the line (2026-12-24 incident). Override per agent with
+# `model_stall_s`.
+MODEL_STALL_S = 45.0
+# End reasons that mean the call's bridge to the model died mid-call: the user answered but got
+# nowhere. The MCP `call` tool leaves a message the user can answer for these (`quick.dropped_call_message`).
+DROPPED_END_REASONS = frozenset({"model_stall", "model_error", "input_error", "play_error", "notes_error"})
 # Warn the user this long before a hosted relay cuts the call for the plan's minutes: enough
 # for one sentence and a goodbye, with the relay polled every few seconds.
 MINUTES_LOW_MS = 40_000
@@ -121,6 +130,8 @@ class CallResult:
     answered: bool
     duration_s: int  # from the first answer to the end
     end_reason: str  # no_answer | hung_up | end_call | relay:<state> | max_duration | disconnected | error
+    # also: model_closed | model_stall | model_error | input_error | play_error | notes_error
+    # (the last five mean the bridge to the model died; see DROPPED_END_REASONS)
     transcript: list[tuple[str, str]] = field(default_factory=list)  # (user|agent, text)
     tools: list[dict[str, Any]] = field(default_factory=list)  # {time, name, args, output, skipped}
     participants: list[str] = field(default_factory=list)  # everyone who was on the call
@@ -152,6 +163,7 @@ class VoiceAgent:
         ring_timeout_s: float = 75,
         max_duration_s: float | None = None,
         empty_room_grace_s: float = 10,
+        model_stall_s: float = MODEL_STALL_S,
     ):
         self.backend = backend
         self.instructions = instructions
@@ -164,6 +176,7 @@ class VoiceAgent:
         self.ring_timeout_s = ring_timeout_s
         self.max_duration_s = max_duration_s
         self.empty_room_grace_s = empty_room_grace_s
+        self.model_stall_s = model_stall_s
 
     async def run(self, info: CallInfo, join: dict[str, Any], *, relay: Any = None, end_call: bool = True,
                   stop: asyncio.Event | None = None) -> CallResult:
@@ -216,6 +229,8 @@ class CallSession:
         self._user_speech: list[tuple[float, float, str]] = []  # (when, the agent's last audio before it arrived, text)
         self.confirmations: dict[str, float] = {}  # tool request → when the user was asked to confirm it (quick.confirm_first)
         self.last_agent_audio_at = 0.0
+        self.last_model_event_at = 0.0  # when the model last sent us anything
+        self._model_owed_at = 0.0  # when the model last owed an answer (a greeting, a tool result, speech); 0 = owes nothing
         self.answered_at: float | None = None
         self._hangup_at = 0.0
         self._minutes_warned = False
@@ -323,9 +338,15 @@ class CallSession:
         return np.clip(mix, -32768, 32767).astype(np.int16).tobytes()
 
     async def _send_loop(self) -> None:
-        while True:
-            await asyncio.sleep(0.02)
-            await self.send_pending_input()
+        try:
+            while True:
+                await asyncio.sleep(0.02)
+                await self.send_pending_input()
+        except Exception as e:  # CancelledError is a BaseException and passes through
+            # A loop that dies silently takes the call with it: it ends the call instead of
+            # hanging until its maximum length with the user on the line.
+            log.warning("call %s: sending the user's audio failed: %r", self.info.call_id, e)
+            self.finish("input_error")
 
     async def send_pending_input(self) -> None:
         """Sends the waiting input in 40 ms chunks: a backlog (e.g. at the start of a call)
@@ -336,36 +357,55 @@ class CallSession:
 
     async def _play_loop(self) -> None:
         silence = b"\0" * self._frame
-        while True:
-            if len(self.output) >= self._frame:
-                frame = bytes(self.output[: self._frame])
-                del self.output[: self._frame]
-            else:
-                frame = silence
-                if self._hangup_at:
-                    now = time.time()
-                    said_goodbye = now - self._hangup_at > 2 and now - self.last_agent_audio_at > 1.5
-                    if said_goodbye or now - self._hangup_at > 20:
-                        self.finish(END_CALL)
-            await self.source.capture_frame(rtc.AudioFrame(frame, PLAY_RATE, 1, self._frame // 2))
+        try:
+            while True:
+                if len(self.output) >= self._frame:
+                    frame = bytes(self.output[: self._frame])
+                    del self.output[: self._frame]
+                else:
+                    frame = silence
+                    if self._hangup_at:
+                        now = time.time()
+                        said_goodbye = now - self._hangup_at > 2 and now - self.last_agent_audio_at > 1.5
+                        if said_goodbye or now - self._hangup_at > 20:
+                            self.finish(END_CALL)
+                await self.source.capture_frame(rtc.AudioFrame(frame, PLAY_RATE, 1, self._frame // 2))
+        except Exception as e:  # a deaf call is a dead call: end it instead of hanging it
+            log.warning("call %s: playing the model's audio failed: %r", self.info.call_id, e)
+            self.finish("play_error")
 
     async def _notes_loop(self) -> None:
         # `trusted` is optional in a backend: one written before it existed keeps working.
         provenance = "trusted" in inspect.signature(self.backend.send_text).parameters
-        while True:
-            text, respond, trusted = await self._notes.get()
-            while self.output or time.time() - self.last_agent_audio_at < 0.8:
-                await asyncio.sleep(0.2)
-            await self.backend.send_text(text, respond=respond, **({"trusted": trusted} if provenance else {}))
+        try:
+            while True:
+                text, respond, trusted = await self._notes.get()
+                while self.output or time.time() - self.last_agent_audio_at < 0.8:
+                    await asyncio.sleep(0.2)
+                await self.backend.send_text(text, respond=respond, **({"trusted": trusted} if provenance else {}))
+                if respond:
+                    self._model_owed_at = time.time()  # the model has something to answer
+        except Exception as e:
+            log.warning("call %s: telling the model something failed: %r", self.info.call_id, e)
+            self.finish("notes_error")
 
     # ------------------------------------------------------------ model
 
     async def _model_loop(self) -> None:
-        async for ev in self.backend.events():
-            self.handle_event(ev)
-        self.finish("model_closed")
+        try:
+            async for ev in self.backend.events():
+                self.handle_event(ev)
+        except Exception as e:
+            # This task used to die here silently, and the call then hung until its maximum
+            # length with the user on the line (2026-12-24 incident): a failed stream ends the call.
+            log.warning("call %s: the model stream failed: %r", self.info.call_id, e)
+            self.finish("model_error")
+        else:
+            self.finish("model_closed")
 
     def handle_event(self, ev: Any) -> None:
+        self.last_model_event_at = time.time()
+        self._model_owed_at = 0.0  # whatever came, the model is not waiting on an answer from us
         if isinstance(ev, ToolCalls):
             # In its own task: the call keeps listening and talking while a tool works.
             self._tasks.append(asyncio.create_task(self._answer_tools(ev.calls)))
@@ -382,6 +422,7 @@ class CallSession:
                 at = ev.at or time.time()
                 self.last_user_speech_at = max(self.last_user_speech_at, at)
                 self._user_speech.append((at, self.last_agent_audio_at, ev.text))
+                self._model_owed_at = time.time()  # it just heard the user: an answer is owed
         elif isinstance(ev, TurnComplete):
             for role in ("user", "agent"):
                 text = self.partial[role].strip()
@@ -397,6 +438,7 @@ class CallSession:
         results = [ToolResult(c, await self.run_tool(c)) for c in calls]
         try:
             await self.backend.send_tool_results(results)
+            self._model_owed_at = time.time()  # the model answers what the tools returned
         except Exception as e:
             log.warning("could not return %s: %s", [r.call.name for r in results], e)
 
@@ -451,6 +493,21 @@ class CallSession:
                 self.finish(f"relay:{call['state']}")
             self.check_time_left(call.get("time_left_ms"))
 
+    async def _watch_model(self) -> None:
+        """Ends the call when the model stops answering what we sent it. A stalled websocket (a
+        dead network path, a provider outage) never raises: it just goes quiet — and then the
+        call would run to its maximum length with the user on the line. Ending it here lets
+        `stop` hang up cleanly, and the MCP `call` tool leaves a message the user can answer."""
+        stall_s = self.agent.model_stall_s
+        while not self.done.is_set():
+            await asyncio.sleep(min(5.0, stall_s / 2))
+            owed = self._model_owed_at
+            if owed and time.time() - owed > stall_s:
+                log.warning("call %s: the model has owed an answer for %.0f s; ending the call",
+                            self.info.call_id, time.time() - owed)
+                self.finish("model_stall")
+                return
+
     def check_time_left(self, left_ms: int | None) -> None:
         """A hosted relay ends the call when the plan's minutes run out: tell the model once,
         shortly before, so the user hears why instead of the line just dropping."""
@@ -499,8 +556,9 @@ class CallSession:
         await asyncio.sleep(0.3)  # let the phone's audio settle so the first word isn't clipped
         first = self.prompts.incoming if self.info.inbound else self.prompts.answered
         await self.backend.send_text(first.format(names=self.names(), reason=self.info.reason), respond=True)
+        self._model_owed_at = time.time()  # the greeting is the model's to answer
         self._tasks += [asyncio.create_task(self._send_loop()), asyncio.create_task(self._model_loop()),
-                        asyncio.create_task(self._notes_loop())]
+                        asyncio.create_task(self._notes_loop()), asyncio.create_task(self._watch_model())]
         await self._until_done()
 
     async def _until_done(self) -> None:

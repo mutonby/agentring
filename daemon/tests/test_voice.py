@@ -410,6 +410,80 @@ def test_notes_loop_passes_provenance_only_to_backends_that_take_it():
     assert asyncio.run(run(New())) == [("mine", False, True), ("theirs", True, False)]
 
 
+def test_model_stall_ends_the_call():
+    """A model that goes silent after we sent it something must not leave the user on the line:
+    a stalled websocket never raises, it just stops, and the call would otherwise run to its
+    maximum length (2026-12-24 incident)."""
+    from agentring.voice.session import MODEL_STALL_S
+
+    assert 0 < MODEL_STALL_S <= 120  # a watchdog that outlives the silence is no watchdog
+
+    async def run(stall_s: float):
+        s = CallSession(VoiceAgent(lambda: _NullBackend(), "x", model_stall_s=stall_s), CallInfo("call_1", "test"))
+        s._model_owed_at = time.time()  # as if the greeting had just gone out
+        task = asyncio.create_task(s._watch_model())
+        await asyncio.wait_for(s.done.wait(), 10)
+        await task  # the watchdog ends the call and returns by itself
+        return s.end_reason
+
+    assert asyncio.run(run(0.05)) == "model_stall"
+
+
+def test_model_answering_clears_the_stall_watch():
+    """The watchdog only fires when the model owes an answer: quiet between turns is normal,
+    speech from the user is not."""
+
+    async def run():
+        s = CallSession(VoiceAgent(lambda: _NullBackend(), "x", model_stall_s=0.05), CallInfo("call_1", "test"))
+        s._model_owed_at = time.time()
+        s.handle_event(AudioOut(b"\x01\x00\x02\x00"))  # the model spoke: nothing owed
+        assert s._model_owed_at == 0.0
+        task = asyncio.create_task(s._watch_model())
+        await asyncio.sleep(0.25)  # several watchdog ticks
+        assert not s.done.is_set()
+        s.handle_event(Transcript("user", "hello?"))  # the user spoke: an answer is owed
+        assert s._model_owed_at > 0
+        await asyncio.wait_for(s.done.wait(), 10)  # the model never answers
+        await task
+        return s.end_reason
+
+    assert asyncio.run(run()) == "model_stall"
+
+
+def test_a_dead_bridge_loop_ends_the_call_instead_of_hanging_it():
+    """Each loop that bridges the call to the model ends the call when it dies: before, a failed
+    stream killed its task silently and the call hung until its maximum length."""
+
+    class DeadEvents(_NullBackend):
+        async def events(self):
+            raise ConnectionResetError("the websocket went away")
+            yield b""  # pragma: no cover — makes this an async generator
+
+    class DeadSend(_NullBackend):
+        async def send_audio(self, pcm):
+            raise ConnectionResetError("the websocket went away")
+
+    class DeadText(_NullBackend):
+        async def send_text(self, text, *, respond, trusted=True):
+            raise ConnectionResetError("the websocket went away")
+
+    async def run(which):
+        s = CallSession(VoiceAgent(lambda: {"model": DeadEvents, "send": DeadSend, "notes": DeadText}[which](), "x"),
+                        CallInfo("call_1", "test"))
+        if which == "send":
+            s.inputs["dev_1"] = bytearray(b"\x01\x00" * 700)  # audio waiting to go out (> one chunk)
+        if which == "notes":
+            s.notify("hi")
+        task = asyncio.create_task({"model": s._model_loop, "send": s._send_loop, "notes": s._notes_loop}[which]())
+        await asyncio.wait_for(s.done.wait(), 10)
+        await task  # the loop ended the call instead of dying silently
+        return s.end_reason
+
+    assert asyncio.run(run("model")) == "model_error"
+    assert asyncio.run(run("send")) == "input_error"
+    assert asyncio.run(run("notes")) == "notes_error"
+
+
 def test_warns_once_before_the_plan_minutes_cut_the_call():
     from agentring.mcp_server import with_upgrade_hint
     from agentring.voice.session import MINUTES_LOW_MS, Prompts
@@ -459,14 +533,16 @@ def test_after_user_speech_gate_holds_tools_until_the_user_speaks():
 
 
 class _FakeBuilt:
-    """What `build_agent` gives `AgentringTools.call`, for a call nobody answers."""
+    """What `build_agent` gives `AgentringTools.call`: `end` is the (answered, duration_s,
+    end_reason) the call comes back with — by default, a call nobody answers."""
 
     consultations = None
 
-    def __init__(self, seen: dict):
+    def __init__(self, seen: dict, end: tuple[bool, int, str] = (False, 0, "no_answer")):
         from agentring.voice.session import Prompts
 
         self.seen = seen
+        self.end = end
         self.agent = self
         self.prompts = Prompts()
 
@@ -476,7 +552,8 @@ class _FakeBuilt:
         self.seen["info"] = info
         self.seen["minutes_low"] = self.prompts.minutes_low
         self.seen["answered"] = self.prompts.answered
-        return CallResult(info.call_id, False, 0, "no_answer")
+        answered, duration, reason = self.end
+        return CallResult(info.call_id, answered, duration, reason)
 
     async def aclose(self):
         pass
@@ -500,12 +577,15 @@ class _FakeClient:
         self.create_args = kw
         return {"call": {"call_id": "call_1"}, "join": {}}
 
+    def get_call(self, call_id):
+        return {"state": "ended", "end_reason": ""}  # an ordinary end: no quota or ring note
+
     def post_message(self, text, *, reply_to=None):
         self.messages.append((text, reply_to))
         return {"msg_id": "msg_1"}
 
 
-def _mcp_call(monkeypatch, tmp_path, call_kw=None, choice=None, user_voice=None, **kw):
+def _mcp_call(monkeypatch, tmp_path, call_kw=None, choice=None, user_voice=None, end=None, **kw):
     """Runs the MCP `call` tool with the voice stack stubbed; returns (result, client, what it was given)."""
     from agentring.mcp_server import AgentringTools
     from agentring.store import Store
@@ -515,7 +595,7 @@ def _mcp_call(monkeypatch, tmp_path, call_kw=None, choice=None, user_voice=None,
 
     async def fake_build(choice, **build_kw):
         seen.update(build_kw, choice=choice)
-        return _FakeBuilt(seen)
+        return _FakeBuilt(seen, end or (False, 0, "no_answer"))
 
     monkeypatch.setattr(quick, "build_agent", fake_build)
     monkeypatch.setattr(providers, "resolve_voice", lambda: object() if choice is None else choice)
@@ -548,6 +628,26 @@ def test_missed_group_call_still_leaves_a_message(monkeypatch, tmp_path):
     assert seen["info"].device_ids is None
     assert client.messages == [("Missed call: Deploy blocked\n\nNeed OK for the migration.", "call_1")]
     assert out["fallback_msg_id"] == "msg_1"
+
+
+def test_dropped_call_leaves_a_message_the_user_can_answer(monkeypatch, tmp_path):
+    """Answered, but the model's connection died (model_stall, 2026-12-24): the same fallback as
+    a missed call — the reason as a message the user can answer."""
+    out, client, seen = _mcp_call(monkeypatch, tmp_path, end=(True, 60, "model_stall"))
+    assert out["fallback_msg_id"] == "msg_1"
+    text, reply_to = client.messages[0]
+    assert "lost its connection" in text and reply_to == "call_1"
+    assert "Deploy blocked" in text  # the reason is in the message
+
+
+def test_a_call_that_ended_normally_leaves_no_message(monkeypatch, tmp_path):
+    out, client, seen = _mcp_call(monkeypatch, tmp_path, end=(True, 60, "end_call"))
+    assert client.messages == [] and out["fallback_msg_id"] is None
+
+
+def test_dropped_targeted_call_sends_no_message(monkeypatch, tmp_path):
+    out, client, seen = _mcp_call(monkeypatch, tmp_path, device_ids=["dev_A"], end=(True, 60, "model_stall"))
+    assert client.messages == [] and out["fallback_msg_id"] is None
 
 
 def test_mcp_call_picks_the_caller_name_and_voice(monkeypatch, tmp_path):

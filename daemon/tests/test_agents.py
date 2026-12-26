@@ -78,6 +78,20 @@ def test_task_is_never_an_option(command, task, expected):
     assert CommandAgent("t", "x", command).argv(task) == (expected, None)
 
 
+@pytest.mark.parametrize("command, task, expected", [
+    # {task:N}: the first N chars, "…" appended when the task is longer; as-is when it fits.
+    (["agent", "--title=T: {task:5}"], "hello world", ["agent", "--title=T: hello…"]),
+    (["agent", "--title=T: {task:5}"], "hello", ["agent", "--title=T: hello"]),
+    # A truncated and a full placeholder can share one command.
+    (["agent", "{task:5}", "{task}"], "hello world", ["agent", "hello…", "hello world"]),
+    # Truncation keeps the never-an-option guarantee, bare and after `--`.
+    (["agent", "{task:5}"], "-x", ["agent", "Task: -x"]),
+    (["agent", "--", "{task:5}"], "-x", ["agent", "--", "-x"]),
+])
+def test_task_truncation(command, task, expected):
+    assert CommandAgent("t", "x", command).argv(task) == (expected, None)
+
+
 def test_task_with_a_dash_reaches_a_real_parser_as_text():
     code = ("import argparse; p = argparse.ArgumentParser(); p.add_argument('--evil', action='store_true'); "
             "p.add_argument('task'); a = p.parse_args(); print(a.evil, a.task)")
