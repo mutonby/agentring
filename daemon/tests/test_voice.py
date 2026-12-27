@@ -846,6 +846,45 @@ def test_instructions_carry_the_date_and_time():
     assert text.startswith("x\n\nIt is now ") and datetime.now().strftime("%Y-%m-%d") in text
 
 
+def _run_without_a_room(monkeypatch, get_call):
+    """VoiceAgent.run when LiveKit says the room does not exist; `get_call` is the relay's answer."""
+    from livekit import rtc
+
+    async def no_room(self, *args, **kw):
+        raise rtc.ConnectError("engine: signal failure: client error: 404 Not Found - requested room does not exist")
+
+    class Silent(_NullBackend):
+        async def connect(self, instructions, tools):
+            pass
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(rtc.Room, "connect", no_room)
+    relay = type("Relay", (), {"get_call": lambda self, call_id: get_call(), "end_call": lambda self, call_id: {}})()
+    agent = VoiceAgent(Silent, "x")
+    join = {"livekit_url": "ws://127.0.0.1:1", "livekit_token": "t"}
+    return asyncio.run(asyncio.wait_for(agent.run(CallInfo("call_1", "test"), join, relay=relay), 5))
+
+
+@pytest.mark.parametrize("state", ["missed", "canceled"])
+def test_a_call_over_before_the_agent_joins_is_not_an_error(monkeypatch, caplog, state):
+    """Do Not Disturb: the relay ends the call and deletes its room before the agent gets in."""
+    r = _run_without_a_room(monkeypatch, lambda: {"state": state})
+    assert (r.end_reason, r.answered, r.duration_s) == (f"relay:{state}", False, 0)
+    assert not [x for x in caplog.records if x.levelname == "ERROR"]
+
+
+def test_failing_to_join_a_live_call_is_still_an_error(monkeypatch, caplog):
+    def unreachable():
+        raise OSError("relay unreachable")
+
+    for get_call in (lambda: {"state": "ringing"}, unreachable):
+        caplog.clear()
+        assert _run_without_a_room(monkeypatch, get_call).end_reason == "error"
+        assert [x for x in caplog.records if x.levelname == "ERROR" and x.exc_info]
+
+
 # ------------------------------------------------------------------ security: calls
 
 
