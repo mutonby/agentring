@@ -451,6 +451,19 @@ class CallSession:
                 self.finish(f"relay:{call['state']}")
             self.check_time_left(call.get("time_left_ms"))
 
+    async def _over_on_relay(self) -> bool:
+        """Whether the relay says the call is already over; if so, the session ends for that reason."""
+        if self.relay is None:
+            return False
+        try:
+            call = await asyncio.to_thread(self.relay.get_call, self.info.call_id)
+        except Exception:
+            return False  # unknown: the caller reports its own error
+        if call.get("state") not in TERMINAL_STATES:
+            return False
+        self.finish(f"relay:{call['state']}")
+        return True
+
     def check_time_left(self, left_ms: int | None) -> None:
         """A hosted relay ends the call when the plan's minutes run out: tell the model once,
         shortly before, so the user hears why instead of the line just dropping."""
@@ -477,7 +490,14 @@ class CallSession:
         # as soon as someone answers.
         model = asyncio.create_task(self._connect_model())
         self._tasks.append(model)
-        await self.room.connect(url, token, rtc.RoomOptions(auto_subscribe=True))
+        try:
+            await self.room.connect(url, token, rtc.RoomOptions(auto_subscribe=True))
+        except rtc.ConnectError:
+            # The relay deletes the room when the call ends, and that can happen before we get in
+            # (a phone on Do Not Disturb ends it within a second or two): not a failure.
+            if not await self._over_on_relay():
+                raise
+            return
         track = rtc.LocalAudioTrack.create_audio_track("agent", self.source)
         await self.room.local_participant.publish_track(
             track, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE))
