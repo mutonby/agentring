@@ -25,7 +25,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +39,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.agentring.app.Graph
 import dev.agentring.app.R
@@ -63,9 +63,9 @@ fun MessagesScreen(pairing: Pairing) {
     var overQuota by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
-    DisposableEffect(Unit) {
+    LifecycleResumeEffect(Unit) {
         AppVisibility.messagesVisible = true
-        onDispose { AppVisibility.messagesVisible = false }
+        onPauseOrDispose { AppVisibility.messagesVisible = false }
     }
     // Opening the thread (or a new message arriving while it's open) marks the agent's messages read.
     LaunchedEffect(messages.size) {
